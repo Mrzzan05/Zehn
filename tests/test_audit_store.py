@@ -484,7 +484,10 @@ def test_nothing_else_in_reality_imports_the_store():
         # only SCHEMA_VERSION and AuditSchemaMismatch, enforced by
         # test_audit_diagnostics.py. Anything else importing the store is
         # still a wiring violation.
-        if path.name in ("audit_store.py", "audit_diagnostics.py"):
+        # cli.py is the composition root of the command-line runner (T1.2): it
+        # is the one place that constructs the persistent sink. The write path
+        # (extraction, orchestrator, Engine, repository) must still not import it.
+        if path.name in ("audit_store.py", "audit_diagnostics.py", "cli.py"):
             continue
         hits = sorted(
             m for m in _imported_modules(path)
