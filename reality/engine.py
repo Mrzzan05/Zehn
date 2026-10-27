@@ -105,6 +105,25 @@ def process_assertion(assertion: Assertion) -> AssertionResult:
         updated = _apply_attribute(conn, subject_entity, saved.predicate, saved.object)
         return AssertionResult(saved, updated)
 
+@dataclass(frozen=True)
+class RealitySnapshot:
+    """A consistent, read-only copy of everything in Reality, each in id order."""
+
+    observations: tuple[Observation, ...]
+    assertions: tuple[Assertion, ...]
+    entities: tuple[Entity, ...]
+    relationships: tuple[Relationship, ...]
+
+
+def get_reality_snapshot() -> RealitySnapshot:
+    """Read-only passthrough: one transaction, so the four lists are mutually consistent."""
+    with transaction() as conn:
+        return RealitySnapshot(
+            observations=tuple(repo.list_observations(conn)),
+            assertions=tuple(repo.list_assertions(conn)),
+            entities=tuple(repo.list_entities(conn)),
+            relationships=tuple(repo.list_relationships(conn)),
+        )
 
 def get_full_trace(relationship_id: int):
     """Read-only passthrough to the Relationship -> Assertion -> Observation trace."""

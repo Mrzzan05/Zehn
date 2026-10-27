@@ -290,3 +290,26 @@ def get_relationship_by_assertion(conn: sqlite3.Connection, assertion_id: int) -
         "SELECT * FROM relationships WHERE assertion_id = ?", (assertion_id,)
     ).fetchone()
     return _row_to_relationship(row) if row else None
+
+# ---------------------------------------------------------------------------
+# Read-only listings (T1.1). Ordered by id; unbounded by design (no pagination).
+# ---------------------------------------------------------------------------
+
+def list_observations(conn: sqlite3.Connection) -> list[Observation]:
+    rows = conn.execute("SELECT * FROM observations ORDER BY id ASC").fetchall()
+    return [_row_to_observation(row) for row in rows]
+
+
+def list_assertions(conn: sqlite3.Connection) -> list[Assertion]:
+    rows = conn.execute("SELECT * FROM assertions ORDER BY id ASC").fetchall()
+    return [_row_to_assertion(row) for row in rows]
+
+
+def list_entities(conn: sqlite3.Connection) -> list[Entity]:
+    rows = conn.execute("SELECT * FROM entities ORDER BY id ASC").fetchall()
+    return [_row_to_entity(row) for row in rows]
+
+
+def list_relationships(conn: sqlite3.Connection) -> list[Relationship]:
+    rows = conn.execute("SELECT * FROM relationships ORDER BY id ASC").fetchall()
+    return [_row_to_relationship(row) for row in rows]
