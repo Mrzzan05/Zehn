@@ -13,11 +13,19 @@ shows comes from the existing public entry points:
     reality.engine.get_reality_snapshot       (the resulting Reality Model)
     reality.audit_diagnostics                 (what the audit store really holds)
 
-Until a real model provider exists (T2), the only provider it can run is the
-ReplayProvider, which returns scripted provider output read from a file. It is
-labeled as such in the output so it is never mistaken for a model.
+Two providers can be selected, and exactly one per run:
 
-Run:  python -m reality.cli "Sara works at Acme" --claims claims.json
+    --model NAME   a real model through an OpenAI-compatible server
+                   (reality.providers.openai_compatible; LM Studio by default)
+    --claims FILE  the ReplayProvider, which returns scripted provider output
+                   read from a file. It is labeled as such in the output so it
+                   is never mistaken for a model.
+
+The CLI is the composition root: it is the only place that reads flags and
+builds a provider. It holds no HTTP of its own.
+
+Run:  python -m reality.cli "Sara works at Acme" --model qwen3-30b-a3b-thinking-2507
+      python -m reality.cli "Sara works at Acme" --claims claims.json
       python -m reality.cli --interactive --claims claims.json --verbose
 """
 
@@ -39,6 +47,7 @@ from reality.extraction.contracts import DroppedClaim
 from reality.extraction.errors import ExtractionError
 from reality.orchestrator import ingest_observation
 from reality.provider_errors import ProviderError, ProviderInvalidResponse
+from reality.providers.openai_compatible import OpenAICompatibleProvider
 from reality.schemas import Observation
 
 __all__ = [
@@ -51,6 +60,8 @@ __all__ = [
 ]
 
 _PROMPT = "zehn> "
+_DEFAULT_LLM_URL = "http://127.0.0.1:1234/v1"
+_DEFAULT_TIMEOUT = 600.0
 _TEXT_WIDTH = 80
 
 
@@ -292,10 +303,11 @@ def run_sentence(
                 if trace is None:
                     continue
                 relationship, assertion, obs = trace
+                quoted = f'"{_short(obs.raw_text)}"'  # not repr(): it would escape the ZWNJ
                 _line(
                     out,
                     f"  trace: Relationship #{relationship.id} -> Assertion #{assertion.id} "
-                    f"-> Observation #{obs.id} {_short(obs.raw_text)!r}",
+                    f"-> Observation #{obs.id} {quoted}",
                 )
 
     # [5] Audit ---------------------------------------------------------
@@ -329,10 +341,40 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("sentence", nargs="?", help="the sentence to ingest")
     parser.add_argument("--claims", metavar="FILE", help="replay scripted provider output from a JSON array")
+    parser.add_argument("--model", metavar="NAME", help="use a real model through an OpenAI-compatible server")
+    parser.add_argument("--llm-url", metavar="URL", default=None, help=f"server base URL (default {_DEFAULT_LLM_URL})")
+    parser.add_argument("--timeout", metavar="SECONDS", type=float, default=None, help=f"per-request timeout (default {_DEFAULT_TIMEOUT:g})")
+    parser.add_argument("--no-structured-output", action="store_true", help="do not send a response_format schema")
     parser.add_argument("-i", "--interactive", action="store_true", help="read one sentence per line")
     parser.add_argument("-v", "--verbose", action="store_true", help="show raw output, traces and audit details")
     parser.add_argument("--fresh", action="store_true", help="demo only: delete both databases first")
     return parser
+
+
+def _build_provider(args: argparse.Namespace) -> Any:
+    if args.model is not None and args.claims is not None:
+        raise CliInputError("--claims (replay) and --model (real model) cannot be combined")
+    if args.model is None:
+        stray = [flag for flag, given in (("--llm-url", args.llm_url is not None),
+                                          ("--timeout", args.timeout is not None),
+                                          ("--no-structured-output", args.no_structured_output)) if given]
+        if stray:
+            raise CliInputError(f"{', '.join(stray)} can only be used together with --model")
+        if args.claims is None:
+            raise CliInputError(
+                "no provider configured. Pass --model NAME to use a real model, or "
+                "--claims FILE to replay scripted provider output."
+            )
+        return ReplayProvider(load_replay_steps(args.claims))
+    try:
+        return OpenAICompatibleProvider(
+            base_url=args.llm_url if args.llm_url is not None else _DEFAULT_LLM_URL,
+            model=args.model,
+            timeout=args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT,
+            structured_output=not args.no_structured_output,
+        )
+    except ValueError as exc:
+        raise CliInputError(str(exc)) from exc
 
 
 def main(
@@ -352,15 +394,8 @@ def main(
     if args.sentence is None and not args.interactive:
         _line(stdout, "FAILED: give a sentence to ingest, or use --interactive.")
         return 2
-    if args.claims is None:
-        _line(
-            stdout,
-            "FAILED: no provider configured. Pass --claims FILE to replay scripted "
-            "provider output (a real model provider is not wired in yet).",
-        )
-        return 2
     try:
-        steps = load_replay_steps(args.claims)
+        provider = _build_provider(args)
     except CliInputError as exc:
         _line(stdout, f"FAILED: {exc}")
         return 2
@@ -370,7 +405,6 @@ def main(
             if path.exists():
                 path.unlink()
     db.initialize_database()
-    provider = ReplayProvider(steps)
 
     if not args.interactive:
         return run_sentence(args.sentence, provider=provider, out=stdout, verbose=args.verbose)
