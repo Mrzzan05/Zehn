@@ -40,7 +40,7 @@ from reality.provider_errors import (
     ProviderUnavailable,
 )
 from reality.schemas import Observation
-from reality.vocabulary import SUPPORTED_ASSERTION_TYPES
+from reality.vocabulary import SUPPORTED_ASSERTION_TYPES, TYPE_FIELD_RULES
 
 __all__ = ["OpenAICompatibleProvider"]
 
@@ -64,24 +64,32 @@ _SYSTEM_PROMPT: Final = (
 )
 
 
-def _response_schema() -> dict[str, Any]:
+# The answer schema is derived, never restated: one variant per assertion type,
+# with the type fields each one requires or forbids taken from
+# reality.vocabulary.TYPE_FIELD_RULES. A relationship therefore cannot omit
+# object_type and an attribute cannot carry one, which is exactly what
+# validation enforces later. The adapter only mirrors that vocabulary to guide
+# the model; admission stays with the firewall.
+def _claim_variant(assertion_type: str) -> dict[str, Any]:
+    rule = TYPE_FIELD_RULES[assertion_type]
     text = {"type": "string"}
-    claim = {
-        "type": "object",
-        "properties": {
-            "assertion_type": {"type": "string", "enum": sorted(SUPPORTED_ASSERTION_TYPES)},
-            "subject_text": text,
-            "subject_type": text,
-            "predicate": text,
-            "object_text": text,
-            "object_type": text,
-        },
-        "required": ["assertion_type", "subject_text", "subject_type", "predicate", "object_text"],
-        "additionalProperties": False,
+    properties: dict[str, Any] = {
+        "assertion_type": {"type": "string", "enum": [assertion_type]},
+        "subject_text": text,
+        "predicate": text,
+        "object_text": text,
     }
+    for field in sorted(rule.required):
+        properties[field] = text
+    required = ["assertion_type", "subject_text", "predicate", "object_text", *sorted(rule.required)]
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+def _response_schema() -> dict[str, Any]:
+    variants = [_claim_variant(kind) for kind in sorted(SUPPORTED_ASSERTION_TYPES)]
     return {
         "type": "object",
-        "properties": {"claims": {"type": "array", "items": claim}},
+        "properties": {"claims": {"type": "array", "items": {"anyOf": variants}}},
         "required": ["claims"],
         "additionalProperties": False,
     }

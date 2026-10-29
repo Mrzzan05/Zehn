@@ -34,7 +34,7 @@ from reality.provider_errors import (
 )
 from reality.providers.openai_compatible import OpenAICompatibleProvider
 from reality.schemas import Observation
-from reality.vocabulary import SUPPORTED_ASSERTION_TYPES
+from reality.vocabulary import SUPPORTED_ASSERTION_TYPES, TYPE_FIELD_RULES
 from tests.support.stub_llm_server import StubLLMServer, chat_completion
 
 REALITY_DIR = Path(__file__).resolve().parents[2] / "reality"
@@ -228,22 +228,66 @@ def test_structured_output_is_requested_by_default_with_an_object_root():
         assert schema["properties"]["claims"]["type"] == "array"
 
 
-def test_the_schema_cannot_drift_from_the_vocabulary_or_from_what_normalization_accepts():
+def _variants(server):
+    """The per-assertion-type claim variants of the schema, keyed by assertion type."""
+    item = _schema(server)["properties"]["claims"]["items"]
+    assert set(item) == {"anyOf"}  # one variant per assertion type, nothing shared outside them
+    by_type = {}
+    for variant in item["anyOf"]:
+        (kind,) = variant["properties"]["assertion_type"]["enum"]
+        assert kind not in by_type, f"two variants for {kind}"
+        by_type[kind] = variant
+    return by_type
+
+
+def test_the_schema_has_exactly_one_claim_variant_per_assertion_type_in_the_vocabulary():
     with StubLLMServer() as server:
         _answer(server, '{"claims": []}')
 
         _provider(server).extract(_obs())
 
-        item = _schema(server)["properties"]["claims"]["items"]
-        properties = set(item["properties"])
-        # Nothing that normalization would reject as an unknown field (extra="forbid").
-        assert properties <= set(NormalizedClaim.model_fields)
-        assert item["additionalProperties"] is False
-        assert set(item["required"]) <= properties
-        # The closed vocabulary comes from reality.vocabulary, not from a second copy.
-        assert set(item["properties"]["assertion_type"]["enum"]) == set(SUPPORTED_ASSERTION_TYPES)
-        # Fields validation requires for BOTH kinds are required by the schema too.
-        assert {"assertion_type", "subject_text", "subject_type", "predicate"} <= set(item["required"])
+        assert set(_variants(server)) == set(SUPPORTED_ASSERTION_TYPES)
+
+
+def test_each_variant_requires_and_forbids_exactly_the_type_fields_the_vocabulary_says():
+    with StubLLMServer() as server:
+        _answer(server, '{"claims": []}')
+
+        _provider(server).extract(_obs())
+
+        for kind, variant in _variants(server).items():
+            rule = TYPE_FIELD_RULES[kind]
+            properties, required = set(variant["properties"]), set(variant["required"])
+            assert rule.required <= required, kind          # required type fields cannot be omitted
+            assert not (rule.forbidden & properties), kind  # forbidden ones cannot even be written
+            assert {"assertion_type", "subject_text", "predicate", "object_text"} <= required, kind
+            assert required <= properties, kind
+            assert variant["type"] == "object" and variant["additionalProperties"] is False, kind
+
+
+def test_a_relationship_must_name_its_object_type_and_an_attribute_cannot():
+    # The failure seen with a real 7B model: a relationship without object_type is
+    # dropped by validation. The schema now rules it out before the model can answer.
+    with StubLLMServer() as server:
+        _answer(server, '{"claims": []}')
+
+        _provider(server).extract(_obs())
+
+        variants = _variants(server)
+        assert "object_type" in variants["relationship"]["required"]
+        assert "subject_type" in variants["relationship"]["required"]
+        assert "object_type" not in variants["attribute"]["properties"]
+        assert "subject_type" in variants["attribute"]["required"]
+
+
+def test_no_variant_asks_for_a_field_normalization_would_reject():
+    with StubLLMServer() as server:
+        _answer(server, '{"claims": []}')
+
+        _provider(server).extract(_obs())
+
+        for kind, variant in _variants(server).items():
+            assert set(variant["properties"]) <= set(NormalizedClaim.model_fields), kind  # extra="forbid"
 
 
 def test_structured_output_can_be_switched_off_and_the_prompt_still_asks_for_json():
