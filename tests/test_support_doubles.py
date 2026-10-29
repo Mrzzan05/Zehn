@@ -94,3 +94,82 @@ def test_recording_sink_keeps_the_same_drop_objects_in_order():
     assert len(sink.drops) == 2
     assert sink.drops[0] is first
     assert sink.drops[1] is second
+
+# --- StubLLMServer (T2.1) ---------------------------------------------------
+
+import json as _json
+import socket as _socket
+import urllib.error as _urlerror
+import urllib.request as _urlrequest
+
+from tests.support.stub_llm_server import StubLLMServer, chat_completion
+
+STUB_SOURCE = Path(__file__).resolve().parent / "support" / "stub_llm_server.py"
+
+
+def _post(url, payload, *, timeout=5.0):
+    request = _urlrequest.Request(
+        url, data=_json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Probe": "1"}, method="POST",
+    )
+    try:
+        with _urlrequest.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read()
+    except _urlerror.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def test_stub_server_records_the_whole_request_and_answers_from_its_script_in_order():
+    with StubLLMServer() as server:
+        server.add_json(chat_completion("one")).add_raw("plain", status=418, content_type="text/plain")
+
+        first = _post(server.base_url + "/chat/completions", {"n": 1})
+        second = _post(server.base_url + "/chat/completions", {"n": 2})
+
+        assert first[0] == 200
+        assert _json.loads(first[1])["choices"][0]["message"]["content"] == "one"
+        assert second == (418, b"plain")
+        assert [r.json() for r in server.requests] == [{"n": 1}, {"n": 2}]
+        recorded = server.requests[0]
+        assert (recorded.method, recorded.path) == ("POST", "/v1/chat/completions")
+        assert recorded.headers["x-probe"] == "1"
+        assert recorded.headers["content-type"] == "application/json"
+
+
+def test_stub_server_fails_loudly_when_called_beyond_its_script():
+    with StubLLMServer() as server:
+        server.add_json(chat_completion("only"))
+        _post(server.base_url + "/chat/completions", {})
+
+        status, body = _post(server.base_url + "/chat/completions", {})
+
+        assert status == 500
+        assert b"exhausted" in body
+        assert len(server.requests) == 2  # the extra call is still recorded
+
+
+def test_stub_server_records_a_request_even_when_the_client_gives_up_waiting():
+    with StubLLMServer() as server:
+        server.add_json(chat_completion("late"), delay=1.0)
+
+        try:
+            _post(server.base_url + "/chat/completions", {}, timeout=0.2)
+        except OSError:
+            pass  # socket.timeout / URLError: the expected client-side outcome
+
+        assert len(server.requests) == 1
+
+
+def test_stub_server_listens_on_loopback_only_and_stops_on_exit():
+    with StubLLMServer() as server:
+        url = server.base_url
+        assert url.startswith("http://127.0.0.1:") and url.endswith("/v1")
+        port = int(url.split(":")[2].split("/")[0])
+
+    with _socket.socket() as probe:
+        probe.settimeout(1.0)
+        assert probe.connect_ex(("127.0.0.1", port)) != 0  # nothing listens any more
+
+
+def test_stub_server_depends_on_nothing_in_reality():
+    assert not any(m == "reality" or m.startswith("reality.") for m in _imported_modules(STUB_SOURCE))
