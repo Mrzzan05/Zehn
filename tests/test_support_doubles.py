@@ -173,3 +173,70 @@ def test_stub_server_listens_on_loopback_only_and_stops_on_exit():
 
 def test_stub_server_depends_on_nothing_in_reality():
     assert not any(m == "reality" or m.startswith("reality.") for m in _imported_modules(STUB_SOURCE))
+
+
+# --- ScriptedClassifier (T3.3) ------------------------------------------------
+
+from datetime import datetime, timezone
+
+from reality.classification.schemas import ClassificationObservation
+from tests.support.fake_classifier import ScriptedClassifier
+
+CLASSIFIER_SOURCE = Path(__file__).resolve().parent / "support" / "fake_classifier.py"
+
+
+def _cobs(observation_id="1", text="Sara works at Acme"):
+    return ClassificationObservation(
+        observation_id=observation_id, raw_content=text,
+        timestamp=datetime(2026, 10, 30, tzinfo=timezone.utc),
+    )
+
+
+def test_scripted_classifier_returns_values_by_identity_and_never_repairs_them():
+    junk, nothing = ["not", "proposals"], None
+    classifier = ScriptedClassifier(junk, nothing, "text")
+
+    assert classifier.classify(_cobs()) is junk
+    assert classifier.classify(_cobs()) is nothing
+    assert classifier.classify(_cobs()) == "text"
+
+
+def test_scripted_classifier_raises_the_very_same_exception_object_in_sequence():
+    first, second = ProviderTimeout("first"), RuntimeError("second")
+    classifier = ScriptedClassifier(first, [], second)
+
+    with pytest.raises(ProviderTimeout) as caught:
+        classifier.classify(_cobs())
+    assert caught.value is first
+    assert classifier.classify(_cobs()) == []
+    with pytest.raises(RuntimeError) as caught:
+        classifier.classify(_cobs())
+    assert caught.value is second
+
+
+def test_scripted_classifier_records_every_observation_received_in_order():
+    one, two = _cobs("1", "a"), _cobs("2", "b")
+    classifier = ScriptedClassifier([], [])
+
+    classifier.classify(one)
+    classifier.classify(two)
+
+    assert classifier.calls[0] is one and classifier.calls[1] is two
+
+
+def test_scripted_classifier_fails_loudly_when_called_beyond_its_script():
+    classifier = ScriptedClassifier([])
+    classifier.classify(_cobs())
+
+    with pytest.raises(ScriptExhausted):
+        classifier.classify(_cobs())
+    assert len(classifier.calls) == 2
+
+
+def test_scripted_classifier_has_the_classification_provider_shape_and_touches_no_storage():
+    import inspect
+
+    assert list(inspect.signature(ScriptedClassifier.classify).parameters) == ["self", "observation"]
+    assert not hasattr(ScriptedClassifier(), "extract")
+    imported = _imported_modules(CLASSIFIER_SOURCE)
+    assert not {m for m in imported if m in FORBIDDEN_IMPORTS or m.startswith("reality.db")}

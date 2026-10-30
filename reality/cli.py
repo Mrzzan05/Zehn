@@ -42,11 +42,15 @@ from reality import db
 from reality.audit_diagnostics import count_drops, drops_for_observation
 from reality.audit_store import SqliteAuditSink
 from reality.bounded_snapshot import snapshot
+from reality.classification.adapters import to_classification_observation
+from reality.classification.exceptions import ClassificationError
+from reality.classification.pipeline import classify_observation
 from reality.engine import get_full_trace, get_reality_snapshot
 from reality.extraction.contracts import DroppedClaim
 from reality.extraction.errors import ExtractionError
 from reality.orchestrator import ingest_observation
 from reality.provider_errors import ProviderError, ProviderInvalidResponse
+from reality.providers.classification import OpenAICompatibleClassificationProvider
 from reality.providers.openai_compatible import OpenAICompatibleProvider
 from reality.schemas import Observation
 
@@ -132,6 +136,21 @@ class _TracingProvider:
         return raw
 
 
+class _TracingClassifier:
+    """Delegates to the classification provider and remembers what it returned."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.calls = 0
+        self.raw_outputs: list[Any] = []
+
+    def classify(self, observation: Any) -> Any:
+        self.calls += 1
+        raw = self._inner.classify(observation)
+        self.raw_outputs.append(raw)
+        return raw
+
+
 class _TracingSink:
     """Delegates every drop to the persistent sink, then remembers it."""
 
@@ -195,11 +214,60 @@ def print_reality_model(out: TextIO) -> None:
         )
 
 
+def _proposal_line(index: int, proposal: Any) -> str:
+    descriptor = proposal.candidate_subject_descriptor
+    subject = descriptor.label if descriptor is not None else "?"
+    parts = [subject, proposal.predicate]
+    if proposal.object_text is not None:
+        parts.append(proposal.object_text)
+    return (
+        f"  proposal {index}: {proposal.semantic_type} | {' '.join(parts)} | "
+        f"confidence {proposal.classification_confidence:.2f} | "
+        f"{proposal.derivation_metadata.derivation_type}"
+    )
+
+
+def _print_classification_branch(
+    persisted: Observation, classifier: Any, out: TextIO, verbose: bool
+) -> None:
+    """
+    The side branch (RFC-004 section 3, I-31/I-32): classify the persisted
+    Observation and DISPLAY the result. Nothing is stored and nothing is
+    retried; a failure is shown as isolated and never reaches the caller.
+    """
+    label = type(classifier._inner).__name__
+    result = None
+    failure: Exception | None = None
+    try:
+        result = classify_observation(to_classification_observation(persisted), classifier)
+    except (ProviderError, ClassificationError) as exc:
+        failure = exc
+
+    # Printed only now: the classifier has been called after Reality was shown in full.
+    _line(out, "[6] CLASSIFICATION (side branch: annotation only, not stored)")
+    _line(out, f"  provider: {label}")
+    _line(out, f"  provider calls: {classifier.calls}")
+    if failure is not None:
+        _line(out, f"  FAILED (isolated): {type(failure).__name__}")
+        return
+    if verbose:
+        for raw in classifier.raw_outputs:
+            preview, truncated, _ = snapshot(raw)
+            _line(out, f"  raw classification output: {preview}{' [truncated]' if truncated else ''}")
+    _line(out, f"  proposals accepted: {len(result.accepted)}")
+    _line(out, f"  proposals dropped: {len(result.dropped)}")
+    for index, proposal in enumerate(result.accepted, start=1):
+        _line(out, _proposal_line(index, proposal))
+    for drop in result.dropped:
+        _line(out, f"  drop {drop.reason_code}: {drop.error_type}")
+
+
 def run_sentence(
     text: str,
     *,
     provider: Any,
     out: TextIO,
+    classifier: Any = None,
     verbose: bool = False,
     summary: bool = True,
 ) -> int:
@@ -324,6 +392,10 @@ def run_sentence(
 
     if summary:
         print_reality_model(out)
+
+    # [6] Classification: a sibling branch, started only once Reality is done and printed.
+    if classifier is not None and persisted is not None:
+        _print_classification_branch(persisted, _TracingClassifier(classifier), out, verbose)
     return 2 if failure is not None else 0
 
 
@@ -345,6 +417,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--llm-url", metavar="URL", default=None, help=f"server base URL (default {_DEFAULT_LLM_URL})")
     parser.add_argument("--timeout", metavar="SECONDS", type=float, default=None, help=f"per-request timeout (default {_DEFAULT_TIMEOUT:g})")
     parser.add_argument("--no-structured-output", action="store_true", help="do not send a response_format schema")
+    parser.add_argument("--classify", action="store_true", help="also run the classification side branch (needs --model); displayed only, never stored")
     parser.add_argument("-i", "--interactive", action="store_true", help="read one sentence per line")
     parser.add_argument("-v", "--verbose", action="store_true", help="show raw output, traces and audit details")
     parser.add_argument("--fresh", action="store_true", help="demo only: delete both databases first")
@@ -377,6 +450,22 @@ def _build_provider(args: argparse.Namespace) -> Any:
         raise CliInputError(str(exc)) from exc
 
 
+def _build_classifier(args: argparse.Namespace) -> Any:
+    if not args.classify:
+        return None
+    if args.model is None:
+        raise CliInputError("--classify needs a real model: pass --model NAME as well")
+    try:
+        return OpenAICompatibleClassificationProvider(
+            base_url=args.llm_url if args.llm_url is not None else _DEFAULT_LLM_URL,
+            model=args.model,
+            timeout=args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT,
+            structured_output=not args.no_structured_output,
+        )
+    except ValueError as exc:
+        raise CliInputError(str(exc)) from exc
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -395,7 +484,10 @@ def main(
         _line(stdout, "FAILED: give a sentence to ingest, or use --interactive.")
         return 2
     try:
+        if args.classify and args.model is None:
+            raise CliInputError("--classify needs a real model: pass --model NAME as well")
         provider = _build_provider(args)
+        classifier = _build_classifier(args)
     except CliInputError as exc:
         _line(stdout, f"FAILED: {exc}")
         return 2
@@ -407,7 +499,9 @@ def main(
     db.initialize_database()
 
     if not args.interactive:
-        return run_sentence(args.sentence, provider=provider, out=stdout, verbose=args.verbose)
+        return run_sentence(
+            args.sentence, provider=provider, classifier=classifier, out=stdout, verbose=args.verbose
+        )
 
     while True:
         stdout.write(_PROMPT)
@@ -423,7 +517,9 @@ def main(
         if line == ":summary":
             print_reality_model(stdout)
             continue
-        run_sentence(line, provider=provider, out=stdout, verbose=args.verbose, summary=False)
+        run_sentence(
+            line, provider=provider, classifier=classifier, out=stdout, verbose=args.verbose, summary=False
+        )
     print_reality_model(stdout)
     return 0
 

@@ -308,8 +308,10 @@ def test_interactive_mode_survives_a_failed_sentence_and_ends_on_end_of_input(tm
     assert len(engine.get_reality_snapshot().observations) == 2  # intake comes first (R1)
 
 
-def test_the_cli_holds_no_sql_and_does_not_touch_classification():
-    forbidden = ("sqlite3", "reality.repository", "reality.classification")
+def test_the_cli_holds_no_sql():
+    # T3.3 lifted the T1 ban on classification: the CLI is the composition root of the
+    # classification side branch. What it may import from there is pinned in test_cli_classify.py.
+    forbidden = ("sqlite3", "reality.repository")
 
     imported = _imported_modules(CLI_SOURCE)
 
