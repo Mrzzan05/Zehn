@@ -524,22 +524,38 @@ def test_provider_errors_are_declared_failures_of_the_neutral_taxonomy():
 # Boundaries (I-17/I-18 spirit: HTTP never leaks into the core)
 # --------------------------------------------------------------------------
 
+# Every module in reality/providers/ must be listed here, with the only Reality modules it
+# may import. A new provider module therefore needs a deliberate decision, not a default.
+ALLOWED_REALITY_IMPORTS = {
+    "__init__.py": set(),
+    "openai_compatible.py": {"reality.provider_errors", "reality.schemas", "reality.vocabulary"},
+    "classification.py": {"reality.provider_errors", "reality.classification.schemas"},
+}
+
+
 def test_the_providers_package_exists_and_is_only_an_adapter():
     files = sorted(p.name for p in PROVIDERS_DIR.glob("*.py"))
 
     assert "__init__.py" in files
     assert "openai_compatible.py" in files
+    assert "classification.py" in files
 
 
-def test_the_provider_imports_only_neutral_modules_and_no_third_party_http_client():
-    allowed_reality = {"reality.provider_errors", "reality.schemas", "reality.vocabulary"}
+def test_every_provider_module_is_listed_and_imports_only_what_its_entry_allows():
     forbidden = ("requests", "httpx", "aiohttp", "urllib3", "sqlite3")
 
-    for path in PROVIDERS_DIR.rglob("*.py"):
+    paths = sorted(PROVIDERS_DIR.rglob("*.py"))
+    assert {p.name for p in paths} <= set(ALLOWED_REALITY_IMPORTS), "unlisted provider module"
+    for path in paths:
         imported = _imported_modules(path)
         reality_imports = {m for m in imported if m.startswith("reality.") and not m.startswith("reality.providers")}
-        assert reality_imports <= allowed_reality, path.name
+        assert reality_imports <= ALLOWED_REALITY_IMPORTS[path.name], path.name
         assert {m for m in imported if _matches(m, forbidden)} == set(), path.name
+
+
+def test_the_two_providers_do_not_import_each_other():
+    for path in PROVIDERS_DIR.rglob("*.py"):
+        assert not {m for m in _imported_modules(path) if m.startswith("reality.providers")}, path.name
 
 
 def test_nothing_in_the_core_knows_http_or_the_providers_package():
