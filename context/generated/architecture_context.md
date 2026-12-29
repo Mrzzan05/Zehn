@@ -50,43 +50,43 @@ The system therefore models reality as a structured state that evolves through c
 
 # Core Architectural Model
 
-The central pipeline:
+### Target Long-Term Conceptual Pipeline (RFC-001)
 
-```
+```text
 Human Input
-
       ↓
-
-Observation
-
+Observation (immutable raw evidence)
       ↓
-
-Semantic Extraction
-
+Semantic Extraction / Classification
       ↓
-
-Semantic Proposal
-
-      ↓
-
 Validation / Semantic Firewall
-
       ↓
-
 Reality Assertion
-
       ↓
-
-Reality Engine
-
+Reality Engine (sole write authority)
       ↓
-
-Reality State
-
+Reality State (SQLite)
       ↓
-
-Projections / User Interfaces
+Read-Only Projections / Interfaces
 ```
+
+### Current Implemented Vertical Slice (v0.4 — RFC-003 / RFC-004)
+
+In the implemented Bachelor's thesis vertical slice, Extraction and Classification execute as **two isolated branches** from the same persisted `Observation` (`RFC-004 §3`, invariants `I-31` and `I-32`):
+
+```text
+Human Input
+      ↓
+Observation (persisted first in zehn.db)
+      ├──► [Reality Path]  Orchestrator → Extraction Provider → Normalize → Validate
+      │                     → Reality Engine → SQLite (zehn.db) → Read-Only Projections
+      │                     └─► Rejected claims → Persistent Audit Store (audit.db)
+      │
+      └──► [Side Branch]   Adapter → Classification Provider → Two-Stage Semantic Firewall
+                            → Deeply Immutable SemanticProposals (display/eval only; never stored)
+```
+
+Classification is intentionally isolated from Reality mutation until a future milestone defines proposal-to-assertion reconciliation and user confirmation policy.
 
 ---
 
@@ -402,43 +402,20 @@ Storage handles:
 
 # Data Flow
 
-## Normal Flow
+## Implemented Vertical Slice Flow (v0.4)
 
-```
+```text
 Input
-
  ↓
-
-Observation Created
-
- ↓
-
-Extraction
-
- ↓
-
-Classification
-
- ↓
-
-Proposal Validation
-
- ↓
-
-Assertion Creation
-
- ↓
-
-Reality Engine Processing
-
- ↓
-
-Database Update
-
- ↓
-
-Projection
+Observation Created & Persisted (zehn.db)
+ ├──► Extraction Provider → Normalization → Validation ─► Rejected Drops (audit.db)
+ │                         └─► Valid Assertions → Reality Engine → Database Update (zehn.db) → Read-Only Projections
+ │
+ └──► (Opt-in --classify, strictly after Reality completes)
+       Classification Provider → Schema Firewall → Semantic Rules Firewall → Display / Evaluation Only (never persisted)
 ```
+
+*(Note: In the long-term target architecture, validated `SemanticProposal` outputs may feed an explicit reconciliation and confirmation policy upstream of `Assertion` creation; in v0.4 they are intentionally kept isolated under invariants `I-31`/`I-32`.)*
 
 ---
 
@@ -659,27 +636,30 @@ A considered approach that was intentionally not selected.
 
 # Decision Index
 
-| ID | Decision | Status |
-|----|----------|--------|
-| ADR-001 | Reality Engine as the only authority | Frozen |
-| ADR-002 | AI models cannot directly modify reality | Frozen |
-| ADR-003 | Semantic Firewall architecture | Frozen |
-| ADR-004 | Observation → Proposal → Assertion → Reality flow | Frozen |
-| ADR-005 | Strict contract-based module boundaries | Frozen |
-| ADR-006 | SQLite as initial persistence layer | Accepted |
-| ADR-007 | RFC/ADR driven development process | Accepted |
-| ADR-008 | Graph-based reality representation | Proposed |
-| ADR-009 | Local AI model support | Proposed |
+Authoritative, implementation-synchronized ADRs live in [docs/adr/](adr/). The table below maps Zehn's core architectural principles and concrete ADR documents without numbering conflicts:
+
+| ID | Decision | Status | ADR Document |
+|---|---|---|---|
+| **ADR-001** | Reality Engine as sole write authority & closed assertion vocabulary (`attribute`, `relationship`) | Frozen | [ADR-001](adr/ADR-001-reality-engine-authority.md) |
+| **ADR-002** | Semantic Firewall (deeply immutable proposals, rejection-only) & isolated Classification Side Branch (`I-31`/`I-32`) | Accepted | [ADR-002](adr/ADR-002-semantic-firewall-and-side-branch.md) |
+| **ADR-003** | Physically isolated, append-only Persistent Audit Store (`data/audit.db`) with bounded SHA-256 snapshots & schema versioning | Accepted | [ADR-003](adr/ADR-003-separate-persistent-audit-store.md) |
+| **ADR-004** | Standard-library OpenAI-compatible provider transport (`_transport.py`), derived schemas & envelope-only decoding | Accepted | [ADR-004](adr/ADR-004-stdlib-openai-compatible-providers.md) |
+| **P-01** | AI models cannot directly modify reality (Foundational Principle, RFC-001) | Frozen | Enforced by ADR-001 & ADR-002 |
+| **P-02** | Strict contract-based module boundaries verified by AST tests | Frozen | Enforced across `tests/` |
+| **P-03** | SQLite as local-first initial persistence layer (`zehn.db`, `audit.db`) | Accepted | Implemented in `reality/db.py`, `reality/audit_store.py` |
+| **P-04** | RFC/ADR-driven development process (RFCs synchronize with code) | Accepted | [RFC Index](rfc/RFC_INDEX.md) |
+| **P-05** | Read-only Graph & Provenance Projections (`RealitySnapshot -> View`) | Accepted (Frozen) | Implemented in `reality/projections.py` |
+| **P-06** | Local-first LLM support on consumer GPU (RTX 4050 6 GB) with optional Cloud Oracle benchmark | Accepted | [RTX 4050 Model Guide](knowledge/llm-selection-rtx4050.md) |
 
 ---
 
-# Frozen Decisions
+# Frozen & Accepted Decisions Summary
 
-These decisions define the current identity of Zehn.
+> **Canonical Reference:** Detailed context, consequences, and RFC links for `ADR-001` through `ADR-004` live in [docs/adr/](adr/). The narrative sections below summarize the foundational principles (`P-01`–`P-06`) that govern Zehn's identity.
 
 ---
 
-# ADR-001
+# Principle P-01 (ADR-001)
 
 ## Reality Engine Authority
 
@@ -699,7 +679,7 @@ All changes must pass through controlled logic.
 
 ---
 
-# ADR-002
+# Principle P-01b (RFC-001 / ADR-002)
 
 ## AI Is Not Reality Authority
 
@@ -725,9 +705,9 @@ AI output cannot:
 
 ---
 
-# ADR-003
+# Principle P-02 (ADR-002 / ADR-003)
 
-## Semantic Firewall
+## Semantic Firewall & Isolated Audit
 
 Status:
 
@@ -735,7 +715,7 @@ Frozen
 
 Decision:
 
-All AI-generated semantic output must pass through a validation boundary before entering the reality system.
+All AI-generated semantic output must pass through a rejection-only validation boundary before entering the reality system, and rejected extraction items are persisted to an isolated append-only audit store (`data/audit.db`).
 
 The firewall protects against:
 
@@ -746,9 +726,9 @@ The firewall protects against:
 
 ---
 
-# ADR-004
+# Principle P-02b (RFC-004 §3)
 
-## Reality Transformation Pipeline
+## Reality Transformation Pipeline (Vertical Slice v0.4)
 
 Status:
 
@@ -756,37 +736,20 @@ Frozen
 
 Decision:
 
-The official information flow is:
+In the implemented v0.4 vertical slice, persisted Observations feed two strictly separated paths:
 
-```
-Observation
-
-↓
-
-Semantic Proposal
-
-↓
-
-Validation
-
-↓
-
-Reality Assertion
-
-↓
-
-Reality Engine
-
-↓
-
-Reality State
+```text
+Observation (zehn.db)
+ ├──► Extraction → Normalize → Validate → Assertion → Reality Engine → Reality State (zehn.db)
+ │                                  └─► Drops → Persistent Audit Store (audit.db)
+ └──► Classification Side Branch (opt-in --classify) → Semantic Firewall → Display/Eval Only
 ```
 
-Each stage has a separate responsibility.
+Each stage has a separate responsibility and AST-verified module boundary.
 
 ---
 
-# ADR-005
+# Principle P-02c
 
 ## Strict Module Boundaries
 
@@ -817,7 +780,7 @@ Repository cannot:
 
 ---
 
-# ADR-006
+# Principle P-03
 
 ## SQLite Initial Storage
 
@@ -827,20 +790,20 @@ Accepted
 
 Decision:
 
-SQLite is used as the initial persistence layer.
+SQLite is used as the initial persistence layer (`data/zehn.db` for Reality, `data/audit.db` for isolated append-only audit drops).
 
 Reasons:
 
 - simple deployment
 - reliability
 - local-first compatibility
-- sufficient performance for early development
+- sufficient performance for single-user personal reality workloads
 
 Future storage technologies may be considered if requirements change.
 
 ---
 
-# ADR-007
+# Principle P-04
 
 ## RFC and ADR Workflow
 
@@ -850,72 +813,47 @@ Accepted
 
 Decision:
 
-Major architectural changes require documentation before implementation.
+Major architectural changes are documented and kept synchronized with code.
 
 RFCs describe:
 
 - problems
-- proposed solutions
-- alternatives
+- implemented contracts and invariants
+- alternatives and explicit scope boundaries
 
 ADRs record:
 
-- final decisions
+- concrete architectural decisions
 - reasoning
 - consequences
 
 ---
 
-# ADR-008
+# Principle P-05
 
-## Reality Graph Model
+## Read-Only Reality Graph Projections
 
 Status:
 
-Proposed
+Accepted (Frozen Read-Only Surface)
 
 Decision:
 
-The long-term reality representation should be graph-oriented.
-
-Reason:
-
-Human reality consists of interconnected entities and relationships.
-
-A graph model naturally represents:
-
-- people
-- projects
-- events
-- memories
-- concepts
-- dependencies
+Graph views, timelines, attribute provenance histories, and fragmentation diagnostics are pure stateless read-only projections over `RealitySnapshot` (`reality/projections.py`), never an independent second database or truth store.
 
 ---
 
-# ADR-009
+# Principle P-06 (ADR-004)
 
-## Local AI Support
+## Local-First AI Support with Optional Cloud Benchmark Oracle
 
 Status:
 
-Proposed
+Accepted
 
 Decision:
 
-Zehn should support local AI models where practical.
-
-Potential technologies:
-
-- local LLM inference
-- local embeddings
-- private processing
-
-Reasons:
-
-- privacy
-- independence
-- reduced external dependency
+Zehn runs local OpenAI-compatible models via Python stdlib (`reality/providers/_transport.py`) on consumer hardware (RTX 4050 6 GB / Ollama / LM Studio). Optional hosted API keys (`--api-key`) are supported for external benchmark reference comparisons only and are never required for runtime operation.
 
 ---
 
@@ -1684,6 +1622,455 @@ Use:
 Use:
 
 "reality" only for controlled state.
+
+---
+
+
+# RFC-001 Reality Model
+
+Source:
+
+# RFC-001: Reality Model
+
+**Status:** Foundational — binding on all subsequent architectural and implementation work
+**Derives from:** Zehn Vision (Personal Reality Model, v1.0), Zehn Product Requirements Document v1.0
+**Authority:** This document defines the conceptual vocabulary of the Zehn system. No later document may introduce a concept that contradicts it; later documents may only refine, constrain, or implement what is defined here.
+**Scope:** This document is architectural. It defines what the system models and why, and the primitive types that structure that model. It does not define storage, databases, query languages, APIs, or model architectures. Every statement below must remain true regardless of what technology eventually implements it.
+
+---
+
+## 1. Abstract
+
+Zehn maintains a structured, evolving model of one person's reality — the people, places, projects, commitments, and ideas that make up their life, and the relationships between them — built incrementally from things the person says. This document, RFC-001, defines that model: what it represents, why it takes the form it does, and the primitive types (Entity, Observation, Relationship) from which every other concept in the system is composed. It establishes the distinction between what was observed and what the system accepts as its current understanding of reality, and the related distinction between an interpretation proposed by the system and an actual change to that understanding. It is the foundational document of the Zehn architecture; subsequent RFCs refine, constrain, or implement the concepts defined here, but none may redefine them.
+
+---
+
+## 2. Motivation
+
+Zehn's founding correction, stated in the Vision document, is that a system built around capturing and classifying things a person says — however automatic or invisible that classification becomes — is still, architecturally, a document store with a smart librarian. A note-taking app answers *where did I put that?* A task manager answers *what do I need to do?* Zehn exists to answer a different question: *what do I currently understand about my own life, and how did that understanding just change?*
+
+This motivates a system whose unit of value is not the note, the task, or the memory, but the world model itself — a living structure of entities and the relationships between them, built incrementally from everything the person has said. Tasks, reminders, and calendar events are not primary objects in this system; they are projections, generated from the model when it implies an obligation or a moment in time, and capable of disappearing once rendered, while the underlying knowledge they were drawn from persists.
+
+The Reality Model is the architectural response to this motivation.
+
+---
+
+## 3. Problem Statement
+
+A document-oriented system — a notes app, a flat task list, a chat history treated as memory — stores things a person produced. Its central operation is filing and retrieval: where is this, and how do I get it back. That problem is well-solved by decades of prior art, and solving it better does not produce the thing Zehn needs to be.
+
+The problem Zehn exists to solve is different and harder: a person's own memory does not reliably maintain the relationships between things over time — who is connected to what project, what a decision made months ago implied for a decision being made today, what a scattered set of remarks about the same person actually adds up to. This is a relational problem, not a retrieval problem. A document store, however well-indexed, can only return what was put into it; it has no way to represent what follows from what was put into it. Zehn's bet is that this relational structure — not raw recall — is the thing worth externalizing, and that solving it requires a different underlying model than any document-oriented system can provide, because a document has no claim about the world independent of its own text: it can be replaced or annotated, but it cannot be reinterpreted.
+
+This also means raw input cannot be treated as settled truth. What a person says is evidence about their world, not the world itself. A system that treats "the user said it" as equivalent to "it is true" will misrepresent their life back to them the first time they misspeak, misremember, or change their mind — and will have no mechanism for correcting that misrepresentation without discarding the historical record of what was actually said. The architecture must therefore separate what was observed from what is currently accepted as the system's best understanding of reality, and must allow that understanding to be revised — including retroactively reinterpreted — without destroying the evidentiary record that revision is based on.
+
+---
+
+## 4. Design Philosophy
+
+**Reality Model, not Document Model.** The system does not store documents that happen to be made searchable. It maintains a structured, queryable representation of the user's actual world — who and what exists in it, and how those things relate. A voice recording is not a file to be stored; it is an observation that either confirms, extends, or contradicts what the model currently believes. This is the single architectural decision everything else in this document follows from.
+
+**The model is a graph, not a collection.** Entities and the relationships between them are the atomic unit of the system — not notes, not folders, not tags. A thought about a person is not filed under a note bearing their name; it becomes a connection that touches that person and whatever else the thought concerns. A collection (a folder, a tag, a list) only ever encodes one dimension of organization at a time. A relationship is a claim about how two things in the world actually relate, and nothing restricts an entity to participating in only one such claim — a person can simultaneously be a colleague, a friend, and a stakeholder in a project, and none of those framings excludes the others. A system that organizes by collection will always be one dimension behind a system that organizes by relationship, because reality is not one-dimensional.
+
+**Every thought is multi-dimensional by default.** No utterance is assumed to belong to a single category. A single remark can simultaneously carry an emotional state, a fact about a relationship, an implicit obligation, and a data point in the ongoing history of a project. Forcing this into one bucket destroys information at the moment of capture. The system must be able to represent one thing said as contributing to several parts of the model at once.
+
+**Observation is not truth.** The system's job is to maintain its best current understanding, not to treat what was said as settled fact. This governs the relationship between the Observation primitive (Section 8) and the derived state of the model: an observation proposes, it does not unilaterally decide.
+
+**Interpretation is not mutation.** A possible reading of something a person said must not, by itself, directly change what the system believes. Between raw observation and accepted understanding there is an interpretive step — a proposal — and that proposal is evaluated against, and combined with, everything else the system already holds before it is allowed to change the model's derived state.
+
+**Knowledge evolves, and may be reinterpreted, not merely appended to.** Human understanding is not append-only. People change their minds, relationships end, plans are reversed. The system must be able to revise the meaning of old information in light of new information — not just add a growing timeline of facts bolted onto one another, but genuinely update what it currently believes while keeping an accurate record of what it believed before and when that belief changed.
+
+**Tasks, reminders, and calendar entries are projections, not primitives.** They are generated views, rendered from the model when it implies an obligation or a moment in time. They are not independently stored objects with their own lifecycle, and the model does not treat their completion or dismissal as itself an act of understanding — it is a rendering decision downstream of what the model already holds.
+
+**LLM output is not the source of truth.** Whatever process interprets raw input and proposes structure over it does not get to decide, by its own authority, what the system now believes. Its proposals are subject to the same evaluation as any other evidence. The system's record of understanding must remain something a person can trust was derived from what they actually said, not from what an interpreting process merely inferred and asserted unchallenged.
+
+---
+
+## 5. Reality Model Definition
+
+The Reality Model is the structured, queryable representation of the user's world that Zehn maintains and continuously updates. It is composed of Entities and Relationships (Sections 7, 9), whose current, derived state is built from the accumulated body of Observations (Section 8) the system has received.
+
+The Reality Model is not a store of things the user said. It is the system's current best understanding of what those things mean about the user's world — an understanding that is always re-derivable from the full history of Observations, always revisable by new ones, and never flatly equivalent to any single Observation taken on its own.
+
+Two distinctions are foundational to this definition and must never collapse into one another:
+
+**Observation versus Reality.** What a person says is not automatically accepted as fact. The system must separate *what was observed* from *what is currently accepted as the system's understanding of reality.* A statement is evidence bearing on the model; it is not, merely by having been said, equivalent to the model's current belief.
+
+**Proposal versus Assertion.** An interpretation of what was said — a candidate reading, a possible extracted meaning — is a proposal. It does not, by existing, change the model. Only once a proposal has been evaluated against the model's existing state does it become (or fail to become) an accepted change to what the system currently holds to be true. This separation is what allows the system to absorb ambiguous, contradictory, or mistaken input without corrupting its own understanding on the strength of a single, possibly wrong, interpretation.
+
+---
+
+## 6. Core Primitive Types
+
+Three primitives compose the Reality Model: Entity, Observation, and Relationship. Every other concept the system uses — tasks, reminders, confidence, evolving belief — is a pattern of composition over these three, not an additional primitive in disguise. A new primitive is admitted only when representing something genuinely requires one that cannot be expressed through composition of the existing three; the default assumption is that it can.
+
+---
+
+## 7. Entity Model
+
+**What an Entity represents.** An Entity is a persistent point of reference in the user's world — a person, a place, a project, an organization, an idea, a commitment, an event — something the model needs to be able to recognize as "the same one" across many separate observations, potentially separated by arbitrary time. An Entity is not defined by what kind of thing it is; it is defined by the fact that it can be pointed at consistently over time. It holds no facts about itself directly — everything actually known about it lives in the Observations and Relationships that reference it, not inside the Entity itself.
+
+**Why entities have identity.** Without a stable anchor, every mention of a person or project would be a disconnected reference, and nothing in the system could recognize that two separate things said at two separate times were about the same subject. The Entity exists specifically to carry that recognition forward, so that what is learned at one moment can be combined with what is learned at another.
+
+**Why identity continuity matters.** An Entity's identity is opaque and independent of its current properties. A person who changes names, roles, and relationship to the user entirely must remain the same Entity, because identity tracks "this is the same point of reference," not any particular description of it at a given moment. If identity were derived from current properties, the model would lose the ability to recognize continuity through change — which is precisely the kind of evolution a person's real relationships, projects, and circumstances undergo constantly. An Entity, once created, is not deleted as a consequence of the world changing around it; it simply accumulates no further Observations, and the relationships touching it may be revised or superseded.
+
+---
+
+## 8. Observation Model
+
+**Observation as raw evidence, not truth.** An Observation is a record of something communicated — in the current version, spoken — at a specific point in time. It is the sole entry point through which new information enters the model; there is no other way for the model to change. An Observation proposes; it does not, by itself, decide what the system now believes. A single Observation is one data point, evaluated alongside everything else the system already holds, not an authoritative instruction to update the model however it says.
+
+**Why observations are immutable.** An Observation, once captured, is never edited. If it could be, the system would lose the ability to distinguish what was actually said from what is currently believed — the exact distinction the Reality Model depends on (Section 5). Correction works by adding new Observations that outweigh or supersede earlier ones in the model's derived understanding, never by rewriting the record of what was previously said. This preserves the system's ability to reconstruct, at any point, both what the person actually communicated and how the system's understanding of it changed over time.
+
+**Why observation is not equal to truth.** Treating a spoken statement as automatically true would mean the system inherits every misstatement, misremembering, or change of mind as a permanent fact rather than as evidence to be weighed. The Reality Model's entire capacity to hold a confidence-weighted, revisable understanding — rather than a flat transcript treated as a ledger of facts — depends on Observation being evidence first, and only becoming part of the system's accepted understanding once evaluated.
+
+---
+
+## 9. Relationship Model
+
+**Relationships as first-class citizens.** A Relationship is a claim that two Entities are connected in some specific way. It is not a container for arbitrary unrelated facts; it holds one claim about how its two endpoints relate. Relationships are not an auxiliary structure layered on top of a more fundamental list of entities — they are as important as the entities themselves, because the connective tissue between things is what distinguishes a model of the user's world from a mere inventory of things in it.
+
+**Why connections between entities matter.** The value of the model compounds specifically because observations connect to shared structure rather than accumulating as isolated entries. An isolated fact about one entity, with no connection to anything else, is close to what a note-taking app already handles adequately. A fact that touches an existing person, project, or place — and is retrievable through that connection later, in a context nobody explicitly asked to preserve — is what a Reality Model is for. Nothing in this model restricts a given pair of Entities to a single connecting claim: an Entity can simultaneously be connected to others through several distinct, concurrently true Relationships, because that is how the user's actual world is shaped.
+
+**Why a graph representation is necessary.** A collection-based organization (folders, tags, lists) can only place a thing in one grouping at a time, imposed after the fact. A graph representation allows an Entity to participate in an unbounded number of Relationships simultaneously, and allows traversal from one Entity to another through those Relationships — which is the mechanism by which the system can answer a question that requires connecting two things the person never explicitly connected themselves. This is the specific capability a document or collection model cannot provide, and it is why Relationship is admitted as a primitive in its own right rather than treated as a property of an Entity.
+
+---
+
+## 10. Knowledge Evolution
+
+Reality is not append-only, and the system's understanding of it is not either — but the record of Observations the system has received *is* append-only (Section 8). These two statements work together, not against each other.
+
+**Reinterpretation.** When a new Observation changes what a set of prior Observations is understood to mean, the system updates its current derived understanding while every prior Observation remains exactly as it was recorded. The historical fact that the system once believed something remains true and reconstructable; only the present understanding changes. This is distinct from simply adding a new fact — it is the mechanism by which the system can genuinely revise what it believes, not merely accumulate an ever-growing list of statements.
+
+**Contradiction.** Two Observations that assert incompatible things about the same subject are an ordinary, expected condition, not an error state. The system holds both and lets its current derived understanding reflect the tension, rather than silently discarding one side or forcing a resolution the evidence does not actually support.
+
+**Superseding.** A later Observation that directly indicates an earlier claim no longer holds does not delete the earlier Relationship or fact — it closes its currency and, where applicable, establishes a new state. "This used to be true" remains a real, retained fact about the model's history, not an absence of fact.
+
+**Confidence.** Every accepted understanding and Relationship the system holds carries a confidence level, reflecting how sure the system currently is, and that confidence is not discarded once a fact is stored — it persists, moves as corroborating or contradicting Observations arrive, and remains inspectable. A fact the system is only weakly sure of must never be presented, stored, or acted upon identically to one confirmed repeatedly by the person themselves. This is required precisely because Observation is not truth (Section 8): without uncertainty and confidence must remain representable in the model and must not be lost when evidence changes, the system would have no way to represent the difference between a single uncorroborated remark and a repeatedly confirmed understanding.
+
+**Historical evidence remains distinguishable from current state.** The system's present understanding of something and the full history of Observations and belief-states that produced it are two different things, and the architecture must keep both available: what the system currently believes, and the complete, reconstructable trail of what it believed before and why it changed. Losing either breaks a different part of the system — losing the former leaves nothing to act on; losing the latter makes reinterpretation indistinguishable from arbitrary, untraceable change.
+
+---
+
+## 11. Identity and Continuity
+
+Identity and continuity are properties of Entities, not of Observations or Relationships, and they are governed entirely by Section 7's account of what an Entity is: an opaque, stable point of reference, independent of its current properties.
+
+This has a direct consequence for how the model absorbs new information about something it already knows. Because identity does not derive from current properties, a change to a person's role, a project's scope, or an organization's structure never requires creating a new Entity merely because the description of it changed. What changes is the content of the Observations and Relationships attached to that Entity — the underlying anchor persists. Continuity, in this model, is the default; replacing an Entity's identity entirely is the exception, reserved for correcting a case where the system's own prior anchoring was mistaken, not for representing that the real-world referent has changed.
+
+---
+
+## 12. Invariants
+
+The following must hold in any implementation of this architecture, regardless of underlying technology:
+
+1. **Observations are immutable.** Once captured, an Observation is never edited. Correction occurs through new Observations, never by rewriting history.
+2. **Reality changes through accepted assertions, not raw observation.** A statement entering the system is evidence; it becomes part of the model's accepted understanding only once evaluated against what the system already holds, never automatically on arrival.
+3. **LLM output is not the source of truth.** Interpretations proposed by whatever process extracts meaning from an Observation are proposals, subject to evaluation, not unilateral authority to change the model.
+4. **Relationships are as important as entities.** The graph of connections between Entities is not a secondary structure; it is, together with Entities, the composition of the Reality Model itself.
+5. **The system models reality; it does not store conversations.** Raw transcripts or chat history are not the system's memory. What the system retains as its memory is the structured, derived understanding built from Observations — Observations themselves are retained as the evidentiary record behind that understanding, not as a conversational log to be replayed.
+6. **Historical evidence must remain distinguishable from current state.** The system's present belief and the record of how that belief was formed and has changed over time are both retained, and are never collapsed into a single undifferentiated store.
+7. **Every Entity has a stable, opaque identity**, independent of its current properties, established once and preserved through change (Sections 7, 11).
+8. **Tasks and similar projections are not primitives.** They are generated from the model's current state and are not themselves the system's fundamental representation of anything.
+
+---
+
+## 13. Rejected Alternatives
+
+**Simple note storage.** A system that stores what a person says as discrete, filed entries solves a retrieval problem, not the relational problem Zehn exists to solve (Section 3). It has no mechanism for recognizing that two notes concern the same underlying subject unless a person manually connects them, which reintroduces exactly the manual categorization burden the system exists to remove.
+
+**Chat history as memory.** Treating a conversational log as the system's memory conflates the raw record of what was said with the system's understanding of what it means. It provides no derived, queryable model of the user's world — only a transcript a person or process would have to re-read and re-interpret every time a question is asked. This also makes reinterpretation (Section 10) effectively impossible: a transcript has no current belief to revise, only a sequence of past statements.
+
+**Direct LLM-controlled state mutation.** Allowing an interpreting process to write directly to the model's accepted state, without the proposal-versus-assertion separation (Section 5), would make the system's understanding only as reliable as a single inference pass, with no mechanism for weighing that inference against corroborating or contradicting evidence, and no way to distinguish a correct update from a confidently wrong one. This directly contradicts the invariant that LLM output is not the source of truth (Section 12).
+
+**Flat task lists as the main model.** Representing the system primarily as a list of obligations collapses the multi-dimensional nature of what a person actually communicates (Section 4) down to a single category — actionable items — and discards everything else a statement might carry: an emotional state, a fact about a relationship, a piece of an evolving idea. It also reintroduces tasks as a primary, independently maintained object rather than a projection, which this architecture explicitly rejects (Section 12, Invariant 8).
+
+---
+
+## 14. Relationship With Other RFCs
+
+This document establishes the three core primitives — Entity, Observation, Relationship — and the distinctions (Observation versus Reality, Proposal versus Assertion, Projection versus primitive) that govern how they behave. It does not itself define the detailed semantic rules of how interpretation decomposes an Observation into evaluable claims, how those claims earn or lose confidence over time, how provenance and attribution are preserved, or the full lifecycle rules governing Entity creation, identity resolution, merging, and splitting. Those are the subject of the semantic, evidentiary, and identity-focused constitutional documents that build directly on this one, and which do not redefine any primitive established here.
+
+Later architectural work has also produced a more detailed constitutional treatment of the Entity and Relationship primitives specifically — including stricter rules on Entity attribute ownership, Relationship identity and minimality, and the mechanics by which a model generates a deterministic, context-scoped view of itself for querying. That work operates entirely within the vocabulary this document establishes: an Entity remains a persistent, opaque anchor holding no facts of its own; a Relationship remains a connective structure whose meaning is carried by what is asserted about it, not by properties of its own; and a generated, queryable rendering of the model's current state remains a projection, never an independently authoritative object. Where later documents introduce additional terms for concepts already defined here, those terms name the same underlying concepts this document establishes and do not alter them.
+
+---
+
+## 15. Current Implementation Status & Scope Matrix (v0.4)
+
+This document defines the foundational conceptual model of Zehn. Subsequent RFCs ([RFC-002](RFC-002-semantic-firewall.md), [RFC-003](RFC-003-extraction-pipeline.md), [RFC-004](RFC-004-assertion-engine.md)) specify the concrete Bachelor's thesis vertical slice implemented in v0.4.
+
+To keep architectural claims strictly aligned with running code, the table below separates concepts **implemented in v0.4** from concepts **intentionally deferred** to future work:
+
+| RFC-001 Concept | v0.4 Implementation Status | Where Implemented / Why Deferred |
+|---|---|---|
+| Immutable Observations (`§8`, Inv. 1) | **Implemented** | `reality/db.py`, `reality/engine.py`, `reality/orchestrator.py` (append-only, persisted before LLM calls). |
+| Observation vs Reality & Proposal vs Assertion (`§5`, Inv. 2–3) | **Implemented** | `reality/extraction/` + `reality/classification/` produce untrusted candidates; only `reality/engine.py` mutates state. |
+| Entity & Relationship Primitives (`§6–§9`, Inv. 4) | **Implemented** | Typed `Entity(name, entity_type, attributes)` and traceable `Relationship -> Assertion -> Observation`. |
+| Attribute Evolution & Historical Audit Trail (`§10`, Inv. 6) | **Implemented** | `reality/engine.py` updates current attribute value while retaining every prior `Assertion` + `Observation`; reconstructed via `reality/projections.py` (RFC-004 §11). |
+| Read-Only Projections (`§4`, Inv. 8) | **Implemented** | Pure stateless `RealitySnapshot -> View` functions in `reality/projections.py` (profiles, timelines, graph, fragmentation diagnostics). |
+| Exact-Match Entity Identity + Fragmentation Diagnostics (`§7`, `§11`) | **Implemented (Conservative)** | Exact `(name, entity_type)` resolution avoids silent wrong merges; `detect_fragmentation_candidates` surfaces potential duplicates without mutating Reality. |
+| Contradiction Modeling & Tension Representation (`§10`) | **Deferred (Future Work)** | Requires an explicit conflict-resolution and user-confirmation RFC; current Engine preserves all raw Observations/Assertions so contradictions remain auditable. |
+| Relationship Superseding / Temporal Validity Windows (`§10`) | **Deferred (Future Work)** | `relationships` currently records immutable traceable claims without `valid_until`/`superseded_by` lifecycle transitions. |
+| Persisted Dynamic Confidence on Beliefs/Relationships (`§10`) | **Deferred (Future Work)** | Classifier `classification_confidence` exists only on unstored `SemanticProposal` (`I-31`); Reality truth confidence requires multi-observation corroboration policy. |
+| Entity Renaming / Alias Resolution / User-Confirmed Merging (`§11`) | **Deferred (Future Work)** | Intentionally withheld until explicit human-in-the-loop confirmation workflow exists (see [Known Limitations](../knowledge/known-limitations.md)). |
+
+This document remains the architectural foundation of the system; none of the deferred capabilities require redesigning the implemented v0.4 core.
+
+---
+
+
+# RFC-002 Semantic Firewall
+
+Source:
+
+# RFC-002: Semantic Proposal & Semantic Firewall
+
+**Status:** Active — implemented in `reality/classification/` and integrated as an isolated side branch in `reality/cli.py` (T3.2, T3.3)
+**Extends:** [RFC-001: Reality Model](RFC-001-reality-model.md)
+**Primary Modules:** `reality/classification/schemas.py`, `reality/classification/contracts.py`, `reality/classification/adapters.py`, `reality/classification/normalization.py`, `reality/classification/semantic_rules.py`, `reality/classification/pipeline.py`, `reality/classification/exceptions.py`, `reality/bounded_snapshot.py`
+
+---
+
+## 1. Abstract
+
+RFC-002 defines the **Semantic Proposal** model and the two-stage **Semantic Firewall** that protects Zehn from untrusted LLM classification output. Every classification output is treated as untrusted data: it is checked for strict JSON-domain membership, strict Pydantic schema conformance, provenance match against the source `Observation`, and domain-independent semantic coherence. Nothing is coerced, repaired, or inferred.
+
+In the current vertical slice (`RFC-004 §3`, invariants `I-31`/`I-32`), classification operates as an **isolated side branch**: it annotates a persisted `Observation` for display and evaluation, never mutates Reality State, and never writes to `zehn.db` or `audit.db`.
+
+---
+
+## 2. Motivation & Problem Statement
+
+Large Language Models produce probabilistic, occasionally malformed, and sometimes authority-smuggling outputs (for example, inventing entity UUIDs, returning prose instead of JSON, widening integer `1` into float `1.0`, returning wrong observation IDs, or emitting blank predicates).
+
+Without a dedicated rejection-only boundary:
+1. Ambiguous or malformed interpretations could corrupt persisted state.
+2. Provider internals or hostile payloads (deeply nested structures, cyclic references, DAG bombs, oversized keys, huge integers) could crash the host process or bloat audit records.
+3. Classifier confidence (`classification_confidence`) could be conflated with Reality truth confidence.
+
+---
+
+## 3. Core Models (`reality/classification/schemas.py`)
+
+All models in `reality/classification/schemas.py` and `reality/classification/contracts.py` satisfy **deep immutability** and **strict validation**:
+- `ConfigDict(frozen=True, extra="forbid", strict=True)` on every model.
+- **No mutable containers (`dict`, `list`, `set`, `bytearray`)** in any field annotation (enforced structurally by `tests/classification/test_immutability.py`); sequences use `tuple[...]` of frozen models.
+
+### 3.1. `ClassificationObservation` & Adapter
+`reality/classification/adapters.py::to_classification_observation(observation: Observation)` projects a persisted canonical `Observation` (`observation.id is not None`) into a minimal read-only view (`observation_id=str(observation.id)`, `raw_content=observation.raw_text`, `timestamp=observation.created_at`, `modality_metadata=()`). The canonical `Observation` remains the single source of truth; `ClassificationObservation` is never persisted.
+
+### 3.2. `SemanticProposal`
+An immutable, non-authoritative interpretation of one `Observation`:
+- `source_observation_id: str` — must exactly match the classified `Observation` id.
+- `semantic_type: Literal["Fact", "Belief", "Memory", "Goal", "Commitment", "Preference"]`.
+- `candidate_subject_descriptor: CandidateSubjectDescriptor | None` — human-readable `label` (regex `^[^:]+$` to block identity smuggling like `"Sara:person_123"`) plus `attributes: tuple[CandidateAttribute, ...]`.
+- `predicate: str` (1–128 chars) and `object_text: str | None`.
+- `temporal_markers: tuple[TemporalMarker, ...]` with closed `TemporalLabel` vocabulary: `"before" | "after" | "during" | "at" | "starts" | "ends"`.
+- `classification_confidence: float` in `[0.0, 1.0]` with an explicit `type(value) is float` validator (no numeric widening from `int`/`bool`/`str`). Represents mechanical classifier certainty, never Reality truth.
+- `derivation_metadata: DerivationMetadata` with closed `derivation_type: Literal["explicit", "inferred", "hypothesis", "suggested"]` (forbids absolute-truth claims), `engine: str`, and optional `reasoning_trace_id`.
+
+---
+
+## 4. Two-Stage Semantic Firewall
+
+Pipeline flow (`reality/classification/pipeline.py::classify_observation`):
+
+```text
+ClassificationObservation
+   ↓
+ClassificationProvider.classify()
+   ↓
+Stage 1: Schema Firewall (normalization.py::normalize_classification)
+   ↓
+Stage 2: Semantic Rules Firewall (semantic_rules.py::apply_semantic_rules)
+   ↓
+ClassificationResult(accepted: tuple[SemanticProposal, ...], dropped: tuple[DroppedProposal, ...])
+```
+
+### 4.1. Stage 1 — Schema Firewall (`normalization.py`)
+1. **Root container check**: `None` → `NULL_OUTPUT`; non-`list` (including bare `dict` or `tuple`) → `INVALID_ROOT_TYPE`.
+2. **Per-candidate checks (rejection-only, no repair)**:
+   - Not a `dict` → `NOT_A_DICTIONARY`.
+   - Exact JSON-domain gate (`_is_json_domain`): exact Python `dict` (str keys), `list`/`tuple`, `str`, `bool`, `int` ($|n| < 2^{63}$), finite `float`, `None`; bounded by `MAX_DOMAIN_NODES = 100_000` and depth `64` (blocks DAG bombs, cycles, subclasses, and numpy scalars) → `NOT_JSON_DOMAIN`.
+   - Strict JSON validation (`SemanticProposal.model_validate_json(json.dumps(candidate, allow_nan=False))`) → `SCHEMA_VIOLATION` with bounded, payload-free `ErrorDetail` entries (max 32 details, max 16 `loc` parts, max 256 chars; Pydantic `input` and `ctx` excluded).
+   - **Provenance verification**: `proposal.source_observation_id != observation_id` → `PROVENANCE_MISMATCH`.
+
+### 4.2. Stage 2 — Semantic Rules Firewall (`semantic_rules.py`)
+Inspects already-valid `SemanticProposal` instances and collects **all** violations per proposal (`SEMANTIC_RULE_VIOLATION`):
+- `rule.predicate_blank`: whitespace-only `predicate`.
+- `rule.object_required`: `Goal` or `Preference` missing `object_text`.
+- `rule.object_blank`: whitespace-only `object_text`.
+- `rule.label_blank`, `rule.attribute_blank`, `rule.attribute_duplicate`: descriptor coherence.
+- `rule.temporal_value_blank`, `rule.temporal_label_duplicate`: temporal marker coherence.
+
+Policy thresholds (such as dropping low-confidence beliefs) are deliberately excluded from firewall invariants.
+
+---
+
+## 5. Bounded Drops & Closed Taxonomy (`contracts.py`, `bounded_snapshot.py`)
+
+Rejected payloads are never retained verbatim. `create_drop()` converts any untrusted payload via `reality.bounded_snapshot.snapshot()` into:
+- `payload_preview` (ASCII canonical JSON truncated at `1024` chars),
+- `payload_truncated: bool`,
+- `projection_hash` (64-char SHA-256 hex digest of the full bounded projection).
+
+Closed mapping (`REASON_CODE_TO_ERROR_TYPE`, pinned by tests):
+- `NULL_OUTPUT`, `INVALID_ROOT_TYPE` → `MalformedContainer`
+- `NOT_A_DICTIONARY`, `NOT_JSON_DOMAIN` → `InvalidPayloadType`
+- `SCHEMA_VIOLATION`, `PROVENANCE_MISMATCH` → `FirewallRejection`
+- `SEMANTIC_RULE_VIOLATION` → `SemanticRejection`
+
+---
+
+## 6. Failure Model (`exceptions.py`)
+
+Bad provider *output* becomes a `DroppedProposal` inside `ClassificationResult.dropped` (no exception). Provider *failures* propagate as exceptions and are never converted to an empty result:
+- `ProviderError` (`ProviderUnavailable`, `ProviderTimeout`, `ProviderInvalidResponse`) from neutral `reality.provider_errors`: propagates unchanged.
+- `ClassificationError`: subsystem base exception.
+- Any unexpected exception: wrapped in `ClassificationInternalError(f"Unexpected error during classification: {type(exc).__name__}")` with `__cause__` preserved and original message deliberately withheld to prevent secret leakage.
+
+---
+
+## 7. Invariants
+
+1. **Deep immutability**: No classification schema or contract model holds a mutable container.
+2. **Rejection-only**: Neither firewall stage coerces, repairs, or defaults provider payloads.
+3. **Provenance authority**: `observation_id` is anchored by the caller, never trusted from the provider.
+4. **Resource safety**: Adversarial object graphs, huge integers, non-finite floats, and giant error locations are strictly bounded.
+5. **Side-branch isolation (`I-31`, `I-32`)**: `reality/classification/` imports nothing from `engine`, `repository`, `db`, `orchestrator`, `extraction`, or `audit_store`, and its outputs or failures never affect Reality State.
+
+
+---
+
+
+# RFC-004 Assertion Engine
+
+Source:
+
+# RFC-004: Assertion Engine, Orchestration & Persistent Audit
+
+**Status:** Active — implemented across milestones R0, R1, R2, T1, T2, T3
+**Extends:** [RFC-001: Reality Model](RFC-001-reality-model.md), [RFC-002: Semantic Proposal & Semantic Firewall](RFC-002-semantic-firewall.md), [RFC-003: Extraction Pipeline & Provider Boundary](RFC-003-extraction-pipeline.md)
+**Primary Modules:** `reality/vocabulary.py`, `reality/schemas.py`, `reality/db.py`, `reality/repository.py`, `reality/engine.py`, `reality/orchestrator.py`, `reality/bounded_snapshot.py`, `reality/audit_store.py`, `reality/audit_diagnostics.py`, `reality/projections.py`, `reality/cli.py`
+
+---
+
+## 1. Abstract & Boundary Principle (Section 1)
+
+RFC-004 specifies the concrete runtime contracts that govern Zehn's Reality Core: the closed assertion vocabulary, the Reality Engine boundary contract, typed entity identity, idempotent replay, observation-to-reality orchestration, the separate append-only persistent audit store, read-only diagnostics, and the CLI composition root.
+
+The Reality Engine is the sole semantic mutation authority in Zehn. Every `Assertion` entering `process_assertion()` must already satisfy the boundary contract; violations raise before any write and never silently default or repair data.
+
+---
+
+## 2. Architecture Decisions Summary (A1–A11)
+
+| ID | Decision | Enforcement Location |
+|---|---|---|
+| **A1** | `NormalizedClaim` transports provider-declared `assertion_type`, `subject_type`, `object_type` unjudged. | `reality/extraction/contracts.py`, `normalization.py` |
+| **A2** | `validate()` transcribes declared kind/types 1:1 and rejects missing/unsupported/contradictory declarations; no `"unclassified"` fallback exists. | `reality/extraction/validation.py` |
+| **A3** | `Assertion` carries typed `subject_type` and `object_type` fields (`Optional[str]`, non-blank when present). | `reality/schemas.py` |
+| **A4** | Assertion identity key is the 7-field tuple `(observation_id, assertion_type, subject, subject_type, predicate, object, object_type)`; `metadata` is excluded. | `reality/db.py`, `reality/repository.py` |
+| **A5** | Engine enforces the boundary contract via `AssertionContractViolation` subclasses before any DB write. | `reality/engine.py` |
+| **A6** | Closed vocabulary and type-field rules live in one neutral module with zero internal dependencies. | `reality/vocabulary.py` |
+| **A7** | Declared `ProviderError` subclasses propagate unchanged through `extract()`. | `reality/extraction/pipeline.py` |
+| **A8** | `provider` and `audit_sink` are required keyword-only arguments; global registries are forbidden. | `reality/extraction/pipeline.py`, `reality/orchestrator.py` |
+| **A9** | Storage uses `''` (empty string) sentinel rather than `NULL` for absent type fields so SQLite `UNIQUE` enforces uniqueness. | `reality/db.py`, `reality/repository.py` |
+| **A10** | `ProviderError` lives in neutral `reality/provider_errors.py`, outside both `ExtractionError` and `ClassificationError`. | `reality/provider_errors.py` |
+| **A11** | No implicit fallback provider or `NullAuditSink` default exists anywhere in the pipeline or orchestrator. | `reality/extraction/audit.py`, `reality/orchestrator.py` |
+
+---
+
+## 3. Side-Branch Isolation (Section 3 — Invariants I-31, I-32)
+
+The classification subsystem (`reality/classification/`) is a **sibling branch** of the Reality path, not an upstream gate to `engine.py` in the current slice:
+- **I-31**: Classification runs only after the Reality path has completed and been displayed, never writes to `zehn.db` or `audit.db`, and its output or failure leaves Reality State, audit rows, and CLI exit code byte-for-byte identical.
+- **I-32**: Nothing downstream in the Reality path depends on classification predicates, confidence scores, or proposals.
+
+---
+
+## 4. Entity Resolution & Reality Engine Contract (Sections 4, 6)
+
+### 4.1. Closed Vocabulary (`reality/vocabulary.py`)
+`SUPPORTED_ASSERTION_TYPES = frozenset({"attribute", "relationship"})`.
+`TYPE_FIELD_RULES`:
+- `"relationship"` → `required={"subject_type", "object_type"}`, `forbidden=frozenset()`
+- `"attribute"` → `required={"subject_type"}`, `forbidden={"object_type"}`
+
+### 4.2. Contract Enforcement (`reality/engine.py`)
+`_check_contract(assertion)` validates in fixed order before opening any write transaction:
+1. `UnsupportedAssertionType` — `assertion_type` not in `SUPPORTED_ASSERTION_TYPES`.
+2. `MissingTypeField` — any required type field is `None`.
+3. `ContradictoryTypeField` — any forbidden type field is declared.
+
+All three subclass `AssertionContractViolation(ValueError)`. `tests/persistence/test_validation_engine_agreement.py` verifies exact equivalence between `validate()` and `_check_contract()`.
+
+### 4.3. Entity Identity & Effects
+- Exact-match entity resolution on `(name, entity_type)` (`UNIQUE (name, entity_type)` in SQLite). Same name with different types (`Mercury/Person` vs `Mercury/Planet`) produces distinct entities.
+- **Relationship assertions**: resolve/create subject and object entities, insert a `Relationship` linked to `assertion_id` (`UNIQUE(assertion_id)`), reload entities from storage, return `AssertionResult`.
+- **Attribute assertions**: resolve/create subject entity, update `attributes` dictionary by overwriting key `predicate` with `object` (`{**entity.attributes, key: value}`), preserving all other keys.
+- **Inert metadata (`I-10`)**: `Assertion.metadata` is persisted as JSON but never read by validation or Engine decision logic.
+
+---
+
+## 5. Transaction Ownership, Atomicity & Idempotency (Sections 7, 8)
+
+- `reality/repository.py` functions accept an open `sqlite3.Connection` and never commit, roll back, or close it.
+- `reality/engine.py` owns the transaction boundary via `reality.db.transaction()` (`PRAGMA foreign_keys = ON`):
+  - One `Observation` intake = one atomic transaction (`process_observation`).
+  - One `Assertion` = one atomic transaction (`process_assertion`). Any failure mid-processing (relationship creation or attribute update) rolls back the assertion, any newly created entities, and the effect completely.
+- **7-Field Assertion Identity Key (Section 8)**:
+  `UNIQUE (observation_id, assertion_type, subject, subject_type, predicate, object, object_type)` with `''` sentinel for `None`.
+  - Replaying an already-processed assertion within the same `Observation` is an idempotent no-op (`_rebuild_result`) that neither duplicates rows nor overwrites newer attribute state.
+  - Identical text submitted as a second `Observation` creates a new `observation_id`, new `Assertion`, and (for relationships) a new traceable `Relationship` while reusing existing entities.
+- **Read-Only Reality Snapshot (`T1.1`)**: `engine.get_reality_snapshot() -> RealitySnapshot` returns a consistent frozen snapshot of `(observations, assertions, entities, relationships)` in `id ASC` order within a single read transaction.
+
+---
+
+## 6. Orchestration Semantics (Section 10 — Milestone R1)
+
+`reality/orchestrator.py::ingest_observation(observation, *, provider, audit_sink, max_attempts=2) -> OrchestrationResult`:
+1. **Preconditions**: rejects already-persisted observations (`observation.id is not None`), `None` collaborators, and `max_attempts < 1` before any side effect.
+2. **Intake first (`I-17`, `I-18`)**: persists the `Observation` in its own committed transaction *before* calling the provider. No SQLite write transaction is held open while the provider executes.
+3. **Bounded immediate transient retry (`R1-D3`, `I-25`)**: retries **only** `ProviderTimeout` and `ProviderUnavailable` (up to `max_attempts` total calls, no sleep/backoff). `ProviderInvalidResponse`, `ExtractionMalformedOutput`, and `ExtractionInternalError` are terminal. Exhausted retries propagate the last `ProviderError` unchanged.
+4. **Extract-before-Engine ordering**: `extract()` completes in full before the first `process_assertion()` call.
+5. **Sequential Engine batch**: each valid `Assertion` runs in its own Engine transaction in provider order. Any Engine exception aborts the remaining batch and propagates unchanged, leaving earlier committed units intact.
+6. **Completed-only result (`R1-D8`)**: `OrchestrationResult` is a frozen dataclass with no failure field; returning means orchestration completed.
+
+*Known limitation (documented in `orchestrator.py`)*: a failed run leaves its persisted `Observation` in storage without returning its `id`, so resubmitting the same text creates a new `Observation`.
+
+---
+
+## 7. Provenance Rules & Read-Only Projections (Section 11)
+
+- **Relationship provenance**: `engine.get_full_trace(relationship_id)` joins `Relationship → Assertion → Observation`.
+- **Attribute provenance**: derived as the latest attribute `Assertion` (in `id DESC` insertion order) for `(subject, subject_type, predicate)`, linking back to its originating `Observation`.
+- **Stateless Read-Only Projections (`reality/projections.py`)**: pure functions mapping `RealitySnapshot` to derived read-only views (`EntityProfile` with attribute evolution history, `TimelineEntry`, `RealityGraphProjection`, and diagnostic-only `detect_fragmentation_candidates`). Projections never cache, persist, mutate Reality State, or silently merge entities, and import only `reality.engine`, `reality.schemas`, and `reality.vocabulary`.
+
+---
+
+## 8. Persistent Audit Store & Diagnostics (Milestone R2 — Decisions R2-D1..D15, Invariants I-33..I-40)
+
+### 8.1. Neutral Bounded Snapshot (`reality/bounded_snapshot.py`, `R2-D8`, `R2-D12`)
+`project()` and `snapshot()` convert arbitrary untrusted payloads into bounded, ASCII-canonical JSON previews (`MAX_PAYLOAD_PREVIEW_CHARS = 1024`) plus SHA-256 hashes, pinned by `SNAPSHOT_VERSION = 1` and golden tests (`tests/support/snapshot_golden.json`).
+
+### 8.2. Isolated Append-Only Store (`reality/audit_store.py`, `R2-D2..D15`)
+- Stored in its **own SQLite file** (`data/audit.db`), with no `ATTACH`, no foreign keys into `zehn.db`, and no imports of Reality storage. A rollback in Reality never rolls back audit drops (`I-33`..`I-36`).
+- Public API consists solely of `SqliteAuditSink.record(drop)` (append-only by surface, `R2-D14`).
+- Requires explicit `path` (refusing `None`, `""`, `":memory:"`, missing parent directories) and timezone-aware `clock` (stored in UTC).
+- Both `drop.reason` and `drop.payload_projection` pass through `snapshot()` (`I-37`) and record `snapshot_version` (`R2-D12`).
+- Strict schema versioning (`SCHEMA_VERSION = 1`, `PRAGMA user_version`): new empty DBs are created and stamped in one atomic `BEGIN IMMEDIATE` transaction; mismatches or foreign DBs raise `AuditSchemaMismatch` without ever altering or repairing the file (`I-40`, `R2-D11`, `R2-D15`).
+- If the file is deleted after construction, `record()` raises `sqlite3.OperationalError` without recreating it.
+
+### 8.3. Read-Only Diagnostics (`reality/audit_diagnostics.py`, `R2-D7`)
+- Exports only `AuditRecord`, `drops_for_observation(path, observation_id)`, and `count_drops(path)`.
+- Opens SQLite strictly via URI `?mode=ro`, checks `PRAGMA user_version`, and returns frozen `AuditRecord` tuples ordered by `id ASC` (`I-39`).
+- **Dependency direction**: no write-path module (`extraction/*`, `orchestrator.py`, `engine.py`, `repository.py`, `audit_store.py`, `db.py`) may import `audit_diagnostics`.
+
+---
+
+## 9. Single Runtime Composition Root (`reality/cli.py`, Milestones T1–T4)
+
+`reality/cli.py` is the **sole runtime composition root** inside `reality/`, exposing `create_runtime()` and `ZehnRuntime` alongside the CLI runner. It wires providers, `SqliteAuditSink`, `ingest_observation`, `get_full_trace`, `get_reality_snapshot`, `audit_diagnostics`, and the opt-in `--classify` side branch while holding no SQL and no HTTP of its own. External consumer layers (`evaluation/` and the optional demonstration UI in `web/`, which is not part of the Reality Engine) delegate runtime composition strictly to `create_runtime()` and read state strictly via public Engine, Projection, and Audit Diagnostics APIs.
 
 
 ---

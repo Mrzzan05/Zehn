@@ -330,24 +330,25 @@ Current repository structure:
 ```
 .
 ├── reality/
-│   ├── extraction/
-│   ├── classification/
-│   ├── engine/
-│   ├── repository/
-│   └── storage/
+│   ├── classification/      # Semantic Firewall & SemanticProposal side branch
+│   ├── extraction/          # Normalization, semantic validation & AuditSink
+│   ├── providers/           # Stdlib OpenAI-compatible adapters & shared transport
+│   ├── schemas.py           # Core domain models (Observation, Assertion, Entity, Relationship)
+│   ├── vocabulary.py        # Closed assertion vocabulary & type-field rules
+│   ├── provider_errors.py   # Neutral provider failure taxonomy
+│   ├── bounded_snapshot.py  # Total bounded JSON projection & SHA-256 snapshotting
+│   ├── db.py                # SQLite connection & schema (data/zehn.db)
+│   ├── repository.py        # Pure SQLite CRUD & read-only listings
+│   ├── engine.py            # Reality Engine (sole write authority, snapshot & trace)
+│   ├── orchestrator.py      # Observation -> Extraction -> Engine sequencer
+│   ├── audit_store.py       # Separate append-only SQLite audit store (data/audit.db)
+│   ├── audit_diagnostics.py # Read-only audit diagnostics (?mode=ro)
+│   └── cli.py               # Stage-tracing CLI composition root
 │
-├── tests/
-│
-├── docs/
-│   ├── adr/
-│   ├── rfc/
-│   ├── milestones/
-│   ├── knowledge/
-│   └── templates/
-│
-├── scripts/
-│
-└── context/
+├── tests/                   # Contract, boundary, persistence, provider & E2E suites
+├── docs/                    # Architecture, RFCs (001-005), ADRs, roadmap & templates
+├── scripts/                 # Context generation, graph & status tooling
+└── context/                 # Deterministic generated AI navigation bundles
 ```
 
 ---

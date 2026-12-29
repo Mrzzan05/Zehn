@@ -344,24 +344,25 @@ Current repository structure:
 ```
 .
 ├── reality/
-│   ├── extraction/
-│   ├── classification/
-│   ├── engine/
-│   ├── repository/
-│   └── storage/
+│   ├── classification/      # Semantic Firewall & SemanticProposal side branch
+│   ├── extraction/          # Normalization, semantic validation & AuditSink
+│   ├── providers/           # Stdlib OpenAI-compatible adapters & shared transport
+│   ├── schemas.py           # Core domain models (Observation, Assertion, Entity, Relationship)
+│   ├── vocabulary.py        # Closed assertion vocabulary & type-field rules
+│   ├── provider_errors.py   # Neutral provider failure taxonomy
+│   ├── bounded_snapshot.py  # Total bounded JSON projection & SHA-256 snapshotting
+│   ├── db.py                # SQLite connection & schema (data/zehn.db)
+│   ├── repository.py        # Pure SQLite CRUD & read-only listings
+│   ├── engine.py            # Reality Engine (sole write authority, snapshot & trace)
+│   ├── orchestrator.py      # Observation -> Extraction -> Engine sequencer
+│   ├── audit_store.py       # Separate append-only SQLite audit store (data/audit.db)
+│   ├── audit_diagnostics.py # Read-only audit diagnostics (?mode=ro)
+│   └── cli.py               # Stage-tracing CLI composition root
 │
-├── tests/
-│
-├── docs/
-│   ├── adr/
-│   ├── rfc/
-│   ├── milestones/
-│   ├── knowledge/
-│   └── templates/
-│
-├── scripts/
-│
-└── context/
+├── tests/                   # Contract, boundary, persistence, provider & E2E suites
+├── docs/                    # Architecture, RFCs (001-005), ADRs, roadmap & templates
+├── scripts/                 # Context generation, graph & status tooling
+└── context/                 # Deterministic generated AI navigation bundles
 ```
 
 ---
@@ -482,43 +483,43 @@ The system therefore models reality as a structured state that evolves through c
 
 # Core Architectural Model
 
-The central pipeline:
+### Target Long-Term Conceptual Pipeline (RFC-001)
 
-```
+```text
 Human Input
-
       ↓
-
-Observation
-
+Observation (immutable raw evidence)
       ↓
-
-Semantic Extraction
-
+Semantic Extraction / Classification
       ↓
-
-Semantic Proposal
-
-      ↓
-
 Validation / Semantic Firewall
-
       ↓
-
 Reality Assertion
-
       ↓
-
-Reality Engine
-
+Reality Engine (sole write authority)
       ↓
-
-Reality State
-
+Reality State (SQLite)
       ↓
-
-Projections / User Interfaces
+Read-Only Projections / Interfaces
 ```
+
+### Current Implemented Vertical Slice (v0.4 — RFC-003 / RFC-004)
+
+In the implemented Bachelor's thesis vertical slice, Extraction and Classification execute as **two isolated branches** from the same persisted `Observation` (`RFC-004 §3`, invariants `I-31` and `I-32`):
+
+```text
+Human Input
+      ↓
+Observation (persisted first in zehn.db)
+      ├──► [Reality Path]  Orchestrator → Extraction Provider → Normalize → Validate
+      │                     → Reality Engine → SQLite (zehn.db) → Read-Only Projections
+      │                     └─► Rejected claims → Persistent Audit Store (audit.db)
+      │
+      └──► [Side Branch]   Adapter → Classification Provider → Two-Stage Semantic Firewall
+                            → Deeply Immutable SemanticProposals (display/eval only; never stored)
+```
+
+Classification is intentionally isolated from Reality mutation until a future milestone defines proposal-to-assertion reconciliation and user confirmation policy.
 
 ---
 
@@ -834,43 +835,20 @@ Storage handles:
 
 # Data Flow
 
-## Normal Flow
+## Implemented Vertical Slice Flow (v0.4)
 
-```
+```text
 Input
-
  ↓
-
-Observation Created
-
- ↓
-
-Extraction
-
- ↓
-
-Classification
-
- ↓
-
-Proposal Validation
-
- ↓
-
-Assertion Creation
-
- ↓
-
-Reality Engine Processing
-
- ↓
-
-Database Update
-
- ↓
-
-Projection
+Observation Created & Persisted (zehn.db)
+ ├──► Extraction Provider → Normalization → Validation ─► Rejected Drops (audit.db)
+ │                         └─► Valid Assertions → Reality Engine → Database Update (zehn.db) → Read-Only Projections
+ │
+ └──► (Opt-in --classify, strictly after Reality completes)
+       Classification Provider → Schema Firewall → Semantic Rules Firewall → Display / Evaluation Only (never persisted)
 ```
+
+*(Note: In the long-term target architecture, validated `SemanticProposal` outputs may feed an explicit reconciliation and confirmation policy upstream of `Assertion` creation; in v0.4 they are intentionally kept isolated under invariants `I-31`/`I-32`.)*
 
 ---
 
@@ -1091,27 +1069,30 @@ A considered approach that was intentionally not selected.
 
 # Decision Index
 
-| ID | Decision | Status |
-|----|----------|--------|
-| ADR-001 | Reality Engine as the only authority | Frozen |
-| ADR-002 | AI models cannot directly modify reality | Frozen |
-| ADR-003 | Semantic Firewall architecture | Frozen |
-| ADR-004 | Observation → Proposal → Assertion → Reality flow | Frozen |
-| ADR-005 | Strict contract-based module boundaries | Frozen |
-| ADR-006 | SQLite as initial persistence layer | Accepted |
-| ADR-007 | RFC/ADR driven development process | Accepted |
-| ADR-008 | Graph-based reality representation | Proposed |
-| ADR-009 | Local AI model support | Proposed |
+Authoritative, implementation-synchronized ADRs live in [docs/adr/](adr/). The table below maps Zehn's core architectural principles and concrete ADR documents without numbering conflicts:
+
+| ID | Decision | Status | ADR Document |
+|---|---|---|---|
+| **ADR-001** | Reality Engine as sole write authority & closed assertion vocabulary (`attribute`, `relationship`) | Frozen | [ADR-001](adr/ADR-001-reality-engine-authority.md) |
+| **ADR-002** | Semantic Firewall (deeply immutable proposals, rejection-only) & isolated Classification Side Branch (`I-31`/`I-32`) | Accepted | [ADR-002](adr/ADR-002-semantic-firewall-and-side-branch.md) |
+| **ADR-003** | Physically isolated, append-only Persistent Audit Store (`data/audit.db`) with bounded SHA-256 snapshots & schema versioning | Accepted | [ADR-003](adr/ADR-003-separate-persistent-audit-store.md) |
+| **ADR-004** | Standard-library OpenAI-compatible provider transport (`_transport.py`), derived schemas & envelope-only decoding | Accepted | [ADR-004](adr/ADR-004-stdlib-openai-compatible-providers.md) |
+| **P-01** | AI models cannot directly modify reality (Foundational Principle, RFC-001) | Frozen | Enforced by ADR-001 & ADR-002 |
+| **P-02** | Strict contract-based module boundaries verified by AST tests | Frozen | Enforced across `tests/` |
+| **P-03** | SQLite as local-first initial persistence layer (`zehn.db`, `audit.db`) | Accepted | Implemented in `reality/db.py`, `reality/audit_store.py` |
+| **P-04** | RFC/ADR-driven development process (RFCs synchronize with code) | Accepted | [RFC Index](rfc/RFC_INDEX.md) |
+| **P-05** | Read-only Graph & Provenance Projections (`RealitySnapshot -> View`) | Accepted (Frozen) | Implemented in `reality/projections.py` |
+| **P-06** | Local-first LLM support on consumer GPU (RTX 4050 6 GB) with optional Cloud Oracle benchmark | Accepted | [RTX 4050 Model Guide](knowledge/llm-selection-rtx4050.md) |
 
 ---
 
-# Frozen Decisions
+# Frozen & Accepted Decisions Summary
 
-These decisions define the current identity of Zehn.
+> **Canonical Reference:** Detailed context, consequences, and RFC links for `ADR-001` through `ADR-004` live in [docs/adr/](adr/). The narrative sections below summarize the foundational principles (`P-01`–`P-06`) that govern Zehn's identity.
 
 ---
 
-# ADR-001
+# Principle P-01 (ADR-001)
 
 ## Reality Engine Authority
 
@@ -1131,7 +1112,7 @@ All changes must pass through controlled logic.
 
 ---
 
-# ADR-002
+# Principle P-01b (RFC-001 / ADR-002)
 
 ## AI Is Not Reality Authority
 
@@ -1157,9 +1138,9 @@ AI output cannot:
 
 ---
 
-# ADR-003
+# Principle P-02 (ADR-002 / ADR-003)
 
-## Semantic Firewall
+## Semantic Firewall & Isolated Audit
 
 Status:
 
@@ -1167,7 +1148,7 @@ Frozen
 
 Decision:
 
-All AI-generated semantic output must pass through a validation boundary before entering the reality system.
+All AI-generated semantic output must pass through a rejection-only validation boundary before entering the reality system, and rejected extraction items are persisted to an isolated append-only audit store (`data/audit.db`).
 
 The firewall protects against:
 
@@ -1178,9 +1159,9 @@ The firewall protects against:
 
 ---
 
-# ADR-004
+# Principle P-02b (RFC-004 §3)
 
-## Reality Transformation Pipeline
+## Reality Transformation Pipeline (Vertical Slice v0.4)
 
 Status:
 
@@ -1188,37 +1169,20 @@ Frozen
 
 Decision:
 
-The official information flow is:
+In the implemented v0.4 vertical slice, persisted Observations feed two strictly separated paths:
 
-```
-Observation
-
-↓
-
-Semantic Proposal
-
-↓
-
-Validation
-
-↓
-
-Reality Assertion
-
-↓
-
-Reality Engine
-
-↓
-
-Reality State
+```text
+Observation (zehn.db)
+ ├──► Extraction → Normalize → Validate → Assertion → Reality Engine → Reality State (zehn.db)
+ │                                  └─► Drops → Persistent Audit Store (audit.db)
+ └──► Classification Side Branch (opt-in --classify) → Semantic Firewall → Display/Eval Only
 ```
 
-Each stage has a separate responsibility.
+Each stage has a separate responsibility and AST-verified module boundary.
 
 ---
 
-# ADR-005
+# Principle P-02c
 
 ## Strict Module Boundaries
 
@@ -1249,7 +1213,7 @@ Repository cannot:
 
 ---
 
-# ADR-006
+# Principle P-03
 
 ## SQLite Initial Storage
 
@@ -1259,20 +1223,20 @@ Accepted
 
 Decision:
 
-SQLite is used as the initial persistence layer.
+SQLite is used as the initial persistence layer (`data/zehn.db` for Reality, `data/audit.db` for isolated append-only audit drops).
 
 Reasons:
 
 - simple deployment
 - reliability
 - local-first compatibility
-- sufficient performance for early development
+- sufficient performance for single-user personal reality workloads
 
 Future storage technologies may be considered if requirements change.
 
 ---
 
-# ADR-007
+# Principle P-04
 
 ## RFC and ADR Workflow
 
@@ -1282,72 +1246,47 @@ Accepted
 
 Decision:
 
-Major architectural changes require documentation before implementation.
+Major architectural changes are documented and kept synchronized with code.
 
 RFCs describe:
 
 - problems
-- proposed solutions
-- alternatives
+- implemented contracts and invariants
+- alternatives and explicit scope boundaries
 
 ADRs record:
 
-- final decisions
+- concrete architectural decisions
 - reasoning
 - consequences
 
 ---
 
-# ADR-008
+# Principle P-05
 
-## Reality Graph Model
+## Read-Only Reality Graph Projections
 
 Status:
 
-Proposed
+Accepted (Frozen Read-Only Surface)
 
 Decision:
 
-The long-term reality representation should be graph-oriented.
-
-Reason:
-
-Human reality consists of interconnected entities and relationships.
-
-A graph model naturally represents:
-
-- people
-- projects
-- events
-- memories
-- concepts
-- dependencies
+Graph views, timelines, attribute provenance histories, and fragmentation diagnostics are pure stateless read-only projections over `RealitySnapshot` (`reality/projections.py`), never an independent second database or truth store.
 
 ---
 
-# ADR-009
+# Principle P-06 (ADR-004)
 
-## Local AI Support
+## Local-First AI Support with Optional Cloud Benchmark Oracle
 
 Status:
 
-Proposed
+Accepted
 
 Decision:
 
-Zehn should support local AI models where practical.
-
-Potential technologies:
-
-- local LLM inference
-- local embeddings
-- private processing
-
-Reasons:
-
-- privacy
-- independence
-- reduced external dependency
+Zehn runs local OpenAI-compatible models via Python stdlib (`reality/providers/_transport.py`) on consumer hardware (RTX 4050 6 GB / Ollama / LM Studio). Optional hosted API keys (`--api-key`) are supported for external benchmark reference comparisons only and are never required for runtime operation.
 
 ---
 
@@ -2116,7 +2055,6 @@ Use:
 Use:
 
 "reality" only for controlled state.
-
 
 ---
 

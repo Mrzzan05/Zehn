@@ -1,0 +1,14 @@
+[
+  [
+    {"assertion_type":"relationship","subject_text":"Mehrsan","subject_type":"Person","predicate":"studies_at","object_text":"Urmia University","object_type":"University"},
+    "junk fragment",
+    {"assertion_type":"banana","subject_text":"Mehrsan","predicate":"x","object_text":"y"},
+    {"assertion_type":"relationship","subject_text":"Mehrsan","subject_type":"Person","predicate":"studies_at","object_text":"Fake","object_type":"University","entity_uuid":"smuggled-authority-id"}
+  ],
+  [
+    {"assertion_type":"attribute","subject_text":"Mehrsan","subject_type":"Person","predicate":"mood","object_text":"happy"}
+  ],
+  [
+    {"assertion_type":"relationship","subject_text":"سارا","subject_type":"Person","predicate":"works_at","object_text":"شرکت آکمه","object_type":"Company"}
+  ]
+]

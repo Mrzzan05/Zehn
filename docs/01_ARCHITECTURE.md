@@ -36,43 +36,43 @@ The system therefore models reality as a structured state that evolves through c
 
 # Core Architectural Model
 
-The central pipeline:
+### Target Long-Term Conceptual Pipeline (RFC-001)
 
-```
+```text
 Human Input
-
       ↓
-
-Observation
-
+Observation (immutable raw evidence)
       ↓
-
-Semantic Extraction
-
+Semantic Extraction / Classification
       ↓
-
-Semantic Proposal
-
-      ↓
-
 Validation / Semantic Firewall
-
       ↓
-
 Reality Assertion
-
       ↓
-
-Reality Engine
-
+Reality Engine (sole write authority)
       ↓
-
-Reality State
-
+Reality State (SQLite)
       ↓
-
-Projections / User Interfaces
+Read-Only Projections / Interfaces
 ```
+
+### Current Implemented Vertical Slice (v0.4 — RFC-003 / RFC-004)
+
+In the implemented Bachelor's thesis vertical slice, Extraction and Classification execute as **two isolated branches** from the same persisted `Observation` (`RFC-004 §3`, invariants `I-31` and `I-32`):
+
+```text
+Human Input
+      ↓
+Observation (persisted first in zehn.db)
+      ├──► [Reality Path]  Orchestrator → Extraction Provider → Normalize → Validate
+      │                     → Reality Engine → SQLite (zehn.db) → Read-Only Projections
+      │                     └─► Rejected claims → Persistent Audit Store (audit.db)
+      │
+      └──► [Side Branch]   Adapter → Classification Provider → Two-Stage Semantic Firewall
+                            → Deeply Immutable SemanticProposals (display/eval only; never stored)
+```
+
+Classification is intentionally isolated from Reality mutation until a future milestone defines proposal-to-assertion reconciliation and user confirmation policy.
 
 ---
 
@@ -388,43 +388,20 @@ Storage handles:
 
 # Data Flow
 
-## Normal Flow
+## Implemented Vertical Slice Flow (v0.4)
 
-```
+```text
 Input
-
  ↓
-
-Observation Created
-
- ↓
-
-Extraction
-
- ↓
-
-Classification
-
- ↓
-
-Proposal Validation
-
- ↓
-
-Assertion Creation
-
- ↓
-
-Reality Engine Processing
-
- ↓
-
-Database Update
-
- ↓
-
-Projection
+Observation Created & Persisted (zehn.db)
+ ├──► Extraction Provider → Normalization → Validation ─► Rejected Drops (audit.db)
+ │                         └─► Valid Assertions → Reality Engine → Database Update (zehn.db) → Read-Only Projections
+ │
+ └──► (Opt-in --classify, strictly after Reality completes)
+       Classification Provider → Schema Firewall → Semantic Rules Firewall → Display / Evaluation Only (never persisted)
 ```
+
+*(Note: In the long-term target architecture, validated `SemanticProposal` outputs may feed an explicit reconciliation and confirmation policy upstream of `Assertion` creation; in v0.4 they are intentionally kept isolated under invariants `I-31`/`I-32`.)*
 
 ---
 

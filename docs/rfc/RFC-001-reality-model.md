@@ -162,10 +162,23 @@ Later architectural work has also produced a more detailed constitutional treatm
 
 ---
 
-## 15. Current Implementation Status
+## 15. Current Implementation Status & Scope Matrix (v0.4)
 
-This document defines the foundational conceptual model of Zehn.
+This document defines the foundational conceptual model of Zehn. Subsequent RFCs ([RFC-002](RFC-002-semantic-firewall.md), [RFC-003](RFC-003-extraction-pipeline.md), [RFC-004](RFC-004-assertion-engine.md)) specify the concrete Bachelor's thesis vertical slice implemented in v0.4.
 
-Subsequent RFCs may refine the semantics, evidence model, identity rules, assertion lifecycle, and implementation constraints while preserving the primitives and invariants established here.
+To keep architectural claims strictly aligned with running code, the table below separates concepts **implemented in v0.4** from concepts **intentionally deferred** to future work:
 
-This document remains the architectural foundation of the system.
+| RFC-001 Concept | v0.4 Implementation Status | Where Implemented / Why Deferred |
+|---|---|---|
+| Immutable Observations (`§8`, Inv. 1) | **Implemented** | `reality/db.py`, `reality/engine.py`, `reality/orchestrator.py` (append-only, persisted before LLM calls). |
+| Observation vs Reality & Proposal vs Assertion (`§5`, Inv. 2–3) | **Implemented** | `reality/extraction/` + `reality/classification/` produce untrusted candidates; only `reality/engine.py` mutates state. |
+| Entity & Relationship Primitives (`§6–§9`, Inv. 4) | **Implemented** | Typed `Entity(name, entity_type, attributes)` and traceable `Relationship -> Assertion -> Observation`. |
+| Attribute Evolution & Historical Audit Trail (`§10`, Inv. 6) | **Implemented** | `reality/engine.py` updates current attribute value while retaining every prior `Assertion` + `Observation`; reconstructed via `reality/projections.py` (RFC-004 §11). |
+| Read-Only Projections (`§4`, Inv. 8) | **Implemented** | Pure stateless `RealitySnapshot -> View` functions in `reality/projections.py` (profiles, timelines, graph, fragmentation diagnostics). |
+| Exact-Match Entity Identity + Fragmentation Diagnostics (`§7`, `§11`) | **Implemented (Conservative)** | Exact `(name, entity_type)` resolution avoids silent wrong merges; `detect_fragmentation_candidates` surfaces potential duplicates without mutating Reality. |
+| Contradiction Modeling & Tension Representation (`§10`) | **Deferred (Future Work)** | Requires an explicit conflict-resolution and user-confirmation RFC; current Engine preserves all raw Observations/Assertions so contradictions remain auditable. |
+| Relationship Superseding / Temporal Validity Windows (`§10`) | **Deferred (Future Work)** | `relationships` currently records immutable traceable claims without `valid_until`/`superseded_by` lifecycle transitions. |
+| Persisted Dynamic Confidence on Beliefs/Relationships (`§10`) | **Deferred (Future Work)** | Classifier `classification_confidence` exists only on unstored `SemanticProposal` (`I-31`); Reality truth confidence requires multi-observation corroboration policy. |
+| Entity Renaming / Alias Resolution / User-Confirmed Merging (`§11`) | **Deferred (Future Work)** | Intentionally withheld until explicit human-in-the-loop confirmation workflow exists (see [Known Limitations](../knowledge/known-limitations.md)). |
+
+This document remains the architectural foundation of the system; none of the deferred capabilities require redesigning the implemented v0.4 core.

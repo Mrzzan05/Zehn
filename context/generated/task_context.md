@@ -14,244 +14,152 @@ Source:
 
 # Zehn Next Task
 
-## Purpose
+## Current Objective
 
-This document defines the current active development task.
+### Title
 
-It provides a focused execution context for developers and AI assistants.
+Thesis Completion: Evaluation Suite, Read-Only Projections & Interactive Demo
 
-Only the active objective should be described here.
+### Description
 
-Large architectural plans belong in:
+Complete Zehn for Bachelor's thesis defense without breaking any frozen RFC-001–RFC-004 invariants:
 
-- ROADMAP
-- RFC
-- ADR
+1. Synchronize all RFCs, ADRs, packaging (`pyproject.toml`), root `README.md`, and helper scripts (completed).
+2. Build a multi-model bilingual (Persian + English) evaluation benchmark suite generating thesis-ready comparison reports (`evaluation/`).
+3. Add strictly read-only Reality Model projections (entity profile, attribute provenance & history, relationship timeline, entity fragmentation diagnostics) over `get_reality_snapshot()` with zero schema/write-path changes.
+4. Build a lightweight read-only + ingestion web demo UI (FastAPI) showcasing the Reality Graph, Provenance Trace, Persistent Audit Store, and Isolated Classification Side Branch.
+
+### Acceptance Criteria
+
+- All existing 708+ tests remain green with zero weakened assertions.
+- All new features have unit, integration, and AST boundary tests.
+- Evaluation harness runs both offline (deterministic replay / `StubLLMServer`) and live (Ollama / LM Studio / hosted OpenAI-compatible models) and outputs JSON + academic Markdown/LaTeX tables.
+
+
+---
+
+
+# Status
+
+Source:
+
+# Project Status
+
+> AUTO GENERATED FILE
+
+Do not edit manually.
+
+---
+
+# Last Updated
+
+2026-12-28 22:48:33 UTC
+
+---
+
+# Repository
+
+## Branch
+
+slice/t1-cli
+
+## Commit
+
+1ff4586
+
+## Working Tree
+
+M context/generated/architecture_context.md
+ M context/generated/extraction_context.md
+ M context/generated/full_context.md
+ M context/generated/graph_context.md
+ M context/generated/task_context.md
+ M docs/00_PROJECT.md
+ M docs/01_ARCHITECTURE.md
+ M docs/02_DECISIONS.md
+ M docs/03_STATUS.md
+ M docs/07_NEXT_TASK.md
+ M docs/rfc/README.md
+ M docs/rfc/RFC-001-reality-model.md
+ M docs/rfc/RFC-002-semantic-firewall.md
+ M docs/rfc/RFC-003-extraction-pipeline.md
+ M docs/rfc/RFC-004-assertion-engine.md
+ M docs/rfc/RFC-005-context-generation.md
+ M docs/rfc/RFC_INDEX.md
+ D reality/.gitignore
+ M reality/classification/schemas.py
+ M reality/cli.py
+ M reality/extraction/normalization.py
+ M reality/providers/classification.py
+ M reality/providers/openai_compatible.py
+ M scripts/build_context.py
+ M scripts/refresh_graph.py
+ M scripts/update_status.py
+ M tests/e2e/test_cli_classify.py
+ M tests/e2e/test_cli_llm.py
+ M tests/extraction/test_normalization.py
+ M tests/providers/test_classification_provider.py
+ M tests/providers/test_openai_compatible.py
+ M tests/providers/test_transport_contract.py
+?? README.md
+?? claims-demo.json
+?? docs/adr/ADR-001-reality-engine-authority.md
+?? docs/adr/ADR-002-semantic-firewall-and-side-branch.md
+?? docs/adr/ADR-003-separate-persistent-audit-store.md
+?? docs/adr/ADR-004-stdlib-openai-compatible-providers.md
+?? docs/knowledge/defense-demo-script.md
+?? docs/knowledge/known-limitations.md
+?? docs/knowledge/llm-selection-rtx4050.md
+?? docs/knowledge/related-work-comparison.md
+?? docs/knowledge/threats-to-validity.md
+?? evaluation/
+?? pyproject.toml
+?? reality/classification/__init__.py
+?? reality/projections.py
+?? reality/providers/_transport.py
+?? tests/e2e/test_web_api.py
+?? tests/evaluation/
+?? tests/persistence/test_projections.py
+?? web/
+
+---
+
+# Environment
+
+## Python
+
+3.14.4
+
+## Operating System
+
+Windows
+
+---
+
+# Current Milestone
+
+Thesis Completion — Evaluation, Projections & Demo Polish (Post-T3)
 
 ---
 
 # Current Objective
 
-## Title
-
-Reality Core Stabilization
+Finalize multi-model LLM evaluation, read-only Reality projections, thesis demonstration UI, and synchronized RFC documentation.
 
 ---
 
-## Description
+# Tests
 
-Improve and stabilize the current Reality Core architecture while preserving all existing contracts.
-
-The goal is not adding new features.
-
-The goal is increasing reliability, correctness, and maintainability of the existing foundation.
+735 passed, 1 warning in 30.97s (exit code 0)
 
 ---
 
-# Scope
+# Next Task
 
-## Included
+See:
 
-The current work may include:
+docs/07_NEXT_TASK.md
 
-- improving extraction reliability
-- improving validation behavior
-- improving audit correctness
-- strengthening contracts
-- adding missing tests
-- improving error handling
-
----
-
-## Excluded
-
-The current work must not include:
-
-- redesigning the Reality Model
-- changing frozen architectural decisions
-- replacing storage architecture
-- introducing UI layers
-- adding unnecessary abstractions
-- implementing future product features
-
----
-
-# Allowed Files
-
-Files allowed to change during current task:
-
-```
-reality/
-tests/
-docs/
-```
-
-Specific files should be listed before implementation.
-
-Example:
-
-```
-reality/extraction/*
-tests/extraction/*
-```
-
----
-
-# Forbidden Files
-
-The following areas require explicit architectural review before modification:
-
-```
-Reality Engine core contracts
-
-Database schema
-
-Frozen ADR decisions
-
-Public interfaces
-
-Project architecture documents
-```
-
----
-
-# Required Understanding
-
-Before changing code, understand:
-
-- current architecture
-- existing contracts
-- related RFCs
-- existing tests
-- module boundaries
-
----
-
-# Acceptance Criteria
-
-A task is complete only when:
-
-## Functional
-
-- Required behavior exists.
-- Existing behavior remains correct.
-
----
-
-## Architectural
-
-- Boundaries remain respected.
-- No hidden dependencies are introduced.
-- Existing principles remain valid.
-
----
-
-## Testing
-
-Required tests:
-
-- existing tests pass
-- new behavior has coverage
-- failure cases are tested
-
----
-
-## Documentation
-
-Update documentation if:
-
-- architecture changes
-- decisions change
-- new concepts are introduced
-
----
-
-# Expected Tests
-
-Before completion:
-
-Run:
-
-```
-pytest
-```
-
-Expected result:
-
-```
-All tests passing
-```
-
-Additional tests should cover:
-
-- success cases
-- invalid input
-- boundary conditions
-- failure behavior
-
----
-
-# Implementation Rules
-
-## Prefer
-
-- small changes
-- explicit code
-- existing patterns
-- backward compatibility
-
----
-
-## Avoid
-
-- large rewrites
-- premature optimization
-- speculative features
-- unnecessary dependencies
-
----
-
-# AI Instructions
-
-When assisting with this task:
-
-1. Read relevant documentation first.
-
-2. Explain architectural impact before major changes.
-
-3. Do not modify unrelated files.
-
-4. Preserve existing contracts.
-
-5. If requirements conflict, stop and request clarification.
-
----
-
-# Completion Checklist
-
-Before marking task complete:
-
-[ ] Objective achieved
-
-[ ] Tests passing
-
-[ ] No forbidden files modified
-
-[ ] Architecture preserved
-
-[ ] Documentation updated if necessary
-
-[ ] Changes committed with clear message
-
----
-
-# Notes
-
-Current task notes:
-
-```
-No active notes.
-```
 
 ---
 
@@ -298,43 +206,43 @@ The system therefore models reality as a structured state that evolves through c
 
 # Core Architectural Model
 
-The central pipeline:
+### Target Long-Term Conceptual Pipeline (RFC-001)
 
-```
+```text
 Human Input
-
       ↓
-
-Observation
-
+Observation (immutable raw evidence)
       ↓
-
-Semantic Extraction
-
+Semantic Extraction / Classification
       ↓
-
-Semantic Proposal
-
-      ↓
-
 Validation / Semantic Firewall
-
       ↓
-
 Reality Assertion
-
       ↓
-
-Reality Engine
-
+Reality Engine (sole write authority)
       ↓
-
-Reality State
-
+Reality State (SQLite)
       ↓
-
-Projections / User Interfaces
+Read-Only Projections / Interfaces
 ```
+
+### Current Implemented Vertical Slice (v0.4 — RFC-003 / RFC-004)
+
+In the implemented Bachelor's thesis vertical slice, Extraction and Classification execute as **two isolated branches** from the same persisted `Observation` (`RFC-004 §3`, invariants `I-31` and `I-32`):
+
+```text
+Human Input
+      ↓
+Observation (persisted first in zehn.db)
+      ├──► [Reality Path]  Orchestrator → Extraction Provider → Normalize → Validate
+      │                     → Reality Engine → SQLite (zehn.db) → Read-Only Projections
+      │                     └─► Rejected claims → Persistent Audit Store (audit.db)
+      │
+      └──► [Side Branch]   Adapter → Classification Provider → Two-Stage Semantic Firewall
+                            → Deeply Immutable SemanticProposals (display/eval only; never stored)
+```
+
+Classification is intentionally isolated from Reality mutation until a future milestone defines proposal-to-assertion reconciliation and user confirmation policy.
 
 ---
 
@@ -650,43 +558,20 @@ Storage handles:
 
 # Data Flow
 
-## Normal Flow
+## Implemented Vertical Slice Flow (v0.4)
 
-```
+```text
 Input
-
  ↓
-
-Observation Created
-
- ↓
-
-Extraction
-
- ↓
-
-Classification
-
- ↓
-
-Proposal Validation
-
- ↓
-
-Assertion Creation
-
- ↓
-
-Reality Engine Processing
-
- ↓
-
-Database Update
-
- ↓
-
-Projection
+Observation Created & Persisted (zehn.db)
+ ├──► Extraction Provider → Normalization → Validation ─► Rejected Drops (audit.db)
+ │                         └─► Valid Assertions → Reality Engine → Database Update (zehn.db) → Read-Only Projections
+ │
+ └──► (Opt-in --classify, strictly after Reality completes)
+       Classification Provider → Schema Firewall → Semantic Rules Firewall → Display / Evaluation Only (never persisted)
 ```
+
+*(Note: In the long-term target architecture, validated `SemanticProposal` outputs may feed an explicit reconciliation and confirmation policy upstream of `Assertion` creation; in v0.4 they are intentionally kept isolated under invariants `I-31`/`I-32`.)*
 
 ---
 
