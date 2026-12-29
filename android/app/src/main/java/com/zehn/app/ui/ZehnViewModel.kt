@@ -3,12 +3,14 @@ package com.zehn.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zehn.app.data.ClassificationSideBranchDto
 import com.zehn.app.data.ClientSettings
 import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.EntityProfileDto
 import com.zehn.app.data.HealthResponse
 import com.zehn.app.data.IngestRequestDto
 import com.zehn.app.data.IngestResponse
+import com.zehn.app.data.PreviewClassifyRequestDto
 import com.zehn.app.data.SearchResponse
 import com.zehn.app.data.SettingsStore
 import com.zehn.app.data.SnapshotResponse
@@ -17,12 +19,16 @@ import com.zehn.app.data.TraceResponse
 import com.zehn.app.data.ZehnApiClient
 import com.zehn.app.data.localSearchSnapshot
 import com.zehn.app.data.normalizeServerUrl
+import com.zehn.app.voice.AndroidSpeechFallback
+import com.zehn.app.voice.WavAudioRecorder
 import java.time.Instant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -37,6 +43,40 @@ enum class RealitySubTab { DIRECTORY, GRAPH }
 enum class TimelineSubTab { OBSERVATIONS, AUDIT, FRAGMENTATION, LOGS }
 
 enum class ConnectionState { CONNECTING, CONNECTED, OFFLINE }
+
+enum class VoiceCaptureStage {
+    IDLE,
+    RECORDING,
+    LISTENING_ON_DEVICE,
+    TRANSCRIBING,
+    PREVIEW,
+    COMMITTING,
+    ERROR,
+}
+
+data class VoiceCaptureState(
+    val stage: VoiceCaptureStage = VoiceCaptureStage.IDLE,
+    val amplitude: Float = 0f,
+    val waveform: List<Float> = List(28) { 0.08f },
+    val elapsedMs: Long = 0L,
+    val hardwareNoiseSuppressor: Boolean = false,
+    val partialOnDeviceText: String = "",
+    val transcript: String = "",
+    val providerUsed: String = "",
+    val modelUsed: String = "",
+    val detectedLanguage: String? = null,
+    val sttMs: Double? = null,
+    val audioDurationS: Double? = null,
+    val noiseReduced: Boolean = false,
+    val fallbackReason: String? = null,
+    val previewClassifyLoading: Boolean = false,
+    val previewClassification: ClassificationSideBranchDto? = null,
+    val previewClassifyMs: Double? = null,
+    val previewClassifyError: String? = null,
+    val commitWithClassify: Boolean = false,
+    val errorMessage: String? = null,
+    val canFallbackToAndroidSpeech: Boolean = false,
+)
 
 data class DiagnosticLogEntry(
     val id: String,
@@ -73,6 +113,7 @@ data class ZehnUiState(
     val lastIngestClientRttMs: Double? = null,
     val bannerError: String? = null,
     val voiceStatusMessage: String? = null,
+    val voice: VoiceCaptureState = VoiceCaptureState(),
 
     val clientLogs: List<DiagnosticLogEntry> = emptyList(),
     val serverLogs: List<TelemetryEntryDto> = emptyList(),
@@ -102,15 +143,27 @@ data class ZehnUiState(
 class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = SettingsStore(application)
     private val api = ZehnApiClient()
+    private val recorder = WavAudioRecorder()
+    private val androidSpeech = AndroidSpeechFallback(application)
 
     private val _ui = MutableStateFlow(ZehnUiState(settings = settingsStore.load()))
     val ui: StateFlow<ZehnUiState> = _ui.asStateFlow()
 
     private var searchJob: Job? = null
+    private var recorderObserveJob: Job? = null
+    private var speechTimerJob: Job? = null
     private var localLogSeq = 0
 
     init {
         refreshAll()
+    }
+
+    override fun onCleared() {
+        recorderObserveJob?.cancel()
+        speechTimerJob?.cancel()
+        recorder.cancel()
+        androidSpeech.stop()
+        super.onCleared()
     }
 
     private fun appendClientLog(entry: DiagnosticLogEntry) {
@@ -269,6 +322,541 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Phase B: Voice Capture, Pluggable STT & Git-Commit Preview Pipeline ---
+
+    fun onMicPermissionDenied() {
+        _ui.update {
+            it.copy(
+                voiceStatusMessage = "برای ضبط صوتی، دسترسی میکروفون لازم است. می‌توانید از تنظیمات گوشی فعال کنید.",
+            )
+        }
+    }
+
+    fun startVoiceCapture() {
+        val state = _ui.value
+        val provider = state.settings.voiceProvider.lowercase()
+        val routeToOnDevice = provider == ClientSettings.VOICE_PROVIDER_ANDROID ||
+            (provider == ClientSettings.VOICE_PROVIDER_AUTO && state.connectionState == ConnectionState.OFFLINE)
+
+        if (routeToOnDevice) {
+            val fallbackNote = if (provider == ClientSettings.VOICE_PROVIDER_AUTO) {
+                "سرور در دسترس نیست؛ مسیر خودکار به تشخیص گفتار بومی اندروید منتقل شد"
+            } else {
+                null
+            }
+            startOnDeviceAndroidSpeech(fallbackNote)
+        } else {
+            startWavRecording()
+        }
+    }
+
+    fun switchToAndroidSpeechFallback() {
+        startOnDeviceAndroidSpeech("پشتیبان آفلاین روی دستگاه (Android SpeechRecognizer)")
+    }
+
+    private fun startWavRecording() {
+        recorderObserveJob?.cancel()
+        speechTimerJob?.cancel()
+        androidSpeech.stop()
+
+        val result = recorder.start(viewModelScope)
+        if (result.isFailure) {
+            val msg = result.exceptionOrNull()?.message ?: "امکان باز کردن میکروفون وجود ندارد."
+            _ui.update {
+                it.copy(
+                    voice = VoiceCaptureState(
+                        stage = VoiceCaptureStage.ERROR,
+                        errorMessage = msg,
+                        canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
+                    ),
+                )
+            }
+            return
+        }
+
+        val hwNs = result.getOrDefault(false)
+        _ui.update {
+            it.copy(
+                voiceStatusMessage = null,
+                bannerError = null,
+                voice = VoiceCaptureState(
+                    stage = VoiceCaptureStage.RECORDING,
+                    hardwareNoiseSuppressor = hwNs,
+                    commitWithClassify = it.settings.classifyEnabled,
+                ),
+            )
+        }
+
+        recorderObserveJob = viewModelScope.launch {
+            combine(recorder.amplitude, recorder.waveform, recorder.elapsedMs) { amp, wave, ms ->
+                Triple(amp, wave, ms)
+            }.collect { (amp, wave, ms) ->
+                _ui.update { s ->
+                    if (s.voice.stage != VoiceCaptureStage.RECORDING) s
+                    else s.copy(voice = s.voice.copy(amplitude = amp, waveform = wave, elapsedMs = ms))
+                }
+            }
+        }
+    }
+
+    private fun startOnDeviceAndroidSpeech(fallbackReason: String?) {
+        recorderObserveJob?.cancel()
+        speechTimerJob?.cancel()
+        recorder.cancel()
+
+        val cfg = _ui.value.settings
+        val startedAt = System.currentTimeMillis()
+        _ui.update {
+            it.copy(
+                voiceStatusMessage = null,
+                bannerError = null,
+                voice = VoiceCaptureState(
+                    stage = VoiceCaptureStage.LISTENING_ON_DEVICE,
+                    fallbackReason = fallbackReason,
+                    commitWithClassify = cfg.classifyEnabled,
+                ),
+            )
+        }
+
+        speechTimerJob = viewModelScope.launch {
+            while (_ui.value.voice.stage == VoiceCaptureStage.LISTENING_ON_DEVICE) {
+                delay(150)
+                _ui.update { s ->
+                    if (s.voice.stage != VoiceCaptureStage.LISTENING_ON_DEVICE) s
+                    else s.copy(voice = s.voice.copy(elapsedMs = System.currentTimeMillis() - startedAt))
+                }
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.Main) {
+            androidSpeech.start(
+                language = cfg.voiceLanguage,
+                onRmsChanged = { rms ->
+                    _ui.update { s ->
+                        if (s.voice.stage != VoiceCaptureStage.LISTENING_ON_DEVICE) s
+                        else s.copy(
+                            voice = s.voice.copy(
+                                amplitude = rms,
+                                waveform = s.voice.waveform.drop(1) + rms,
+                            ),
+                        )
+                    }
+                },
+                onPartial = { partial ->
+                    _ui.update { s ->
+                        s.copy(voice = s.voice.copy(partialOnDeviceText = partial))
+                    }
+                },
+                onFinal = { text, elapsedMs ->
+                    speechTimerJob?.cancel()
+                    appendClientLog(
+                        DiagnosticLogEntry(
+                            id = "c-${++localLogSeq}",
+                            timestampIso = Instant.now().toString(),
+                            source = "client",
+                            event = "voice_transcribe",
+                            status = "ok",
+                            model = "android-speech",
+                            providerUrl = "on-device",
+                            detail = text.take(80),
+                            sttMs = elapsedMs,
+                        ),
+                    )
+                    _ui.update { s ->
+                        s.copy(
+                            voice = s.voice.copy(
+                                stage = VoiceCaptureStage.PREVIEW,
+                                transcript = text,
+                                providerUsed = ClientSettings.VOICE_PROVIDER_ANDROID,
+                                modelUsed = "Android SpeechRecognizer",
+                                sttMs = elapsedMs,
+                                audioDurationS = (System.currentTimeMillis() - startedAt) / 1000.0,
+                                noiseReduced = false,
+                                fallbackReason = fallbackReason,
+                            ),
+                        )
+                    }
+                },
+                onError = { err ->
+                    speechTimerJob?.cancel()
+                    appendClientLog(
+                        DiagnosticLogEntry(
+                            id = "c-${++localLogSeq}",
+                            timestampIso = Instant.now().toString(),
+                            source = "client",
+                            event = "voice_transcribe",
+                            status = "failed",
+                            model = "android-speech",
+                            providerUrl = "on-device",
+                            error = err,
+                        ),
+                    )
+                    _ui.update { s ->
+                        s.copy(
+                            voice = s.voice.copy(
+                                stage = VoiceCaptureStage.ERROR,
+                                errorMessage = err,
+                                canFallbackToAndroidSpeech = false,
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun stopVoiceRecording() {
+        val currentStage = _ui.value.voice.stage
+        if (currentStage == VoiceCaptureStage.LISTENING_ON_DEVICE) {
+            viewModelScope.launch(Dispatchers.Main) {
+                androidSpeech.stopListeningOnly()
+            }
+            return
+        }
+        if (currentStage != VoiceCaptureStage.RECORDING) return
+
+        recorderObserveJob?.cancel()
+        val cfg = _ui.value.settings
+        viewModelScope.launch {
+            val recorded = recorder.stop()
+            if (recorded == null || recorded.durationMs < 200L) {
+                _ui.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            stage = VoiceCaptureStage.ERROR,
+                            errorMessage = "ضبط خیلی کوتاه بود. لطفاً کمی بیشتر صحبت کنید.",
+                            canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            _ui.update { it.copy(voice = it.voice.copy(stage = VoiceCaptureStage.TRANSCRIBING)) }
+            val t0 = System.nanoTime()
+
+            if (!cfg.previewBeforeCommit) {
+                // One-shot fast mode: WAV -> STT -> Reality Engine -> Snapshot
+                try {
+                    val res = api.ingestVoice(cfg.serverUrl, recorded.wavBytes, cfg)
+                    val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                    val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
+                    val ingestEquivalent = IngestResponse(
+                        reality = res.reality,
+                        classificationSideBranch = res.classificationSideBranch,
+                        telemetry = res.telemetry,
+                        snapshot = res.snapshot,
+                    )
+                    _ui.update {
+                        it.copy(
+                            voice = VoiceCaptureState(),
+                            lastIngest = ingestEquivalent,
+                            lastIngestClientRttMs = rttMs,
+                            snapshot = res.snapshot,
+                            serverLogs = logsRes?.logs ?: it.serverLogs,
+                            connectionState = ConnectionState.CONNECTED,
+                        )
+                    }
+                    appendClientLog(
+                        DiagnosticLogEntry(
+                            id = "c-${++localLogSeq}",
+                            timestampIso = res.telemetry?.timestamp?.ifBlank { Instant.now().toString() }
+                                ?: Instant.now().toString(),
+                            source = "client+server",
+                            event = "ingest_voice",
+                            status = res.reality.status,
+                            model = cfg.model,
+                            providerUrl = res.transcription.providerUsed,
+                            observationId = res.reality.observation?.id,
+                            detail = res.transcription.transcript.take(80),
+                            clientRttMs = rttMs,
+                            serverTotalMs = res.telemetry?.totalMs,
+                            sttMs = res.transcription.sttMs,
+                            extractionMs = res.telemetry?.extractionMs,
+                            classificationMs = res.telemetry?.classificationMs,
+                            acceptedCount = res.reality.outcomes.size,
+                            dropsCount = res.reality.normalizationDrops + res.reality.validationDrops,
+                            providerAttempts = res.reality.providerAttempts,
+                            error = res.reality.error,
+                        ),
+                    )
+                } catch (e: Exception) {
+                    val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                    appendClientLog(
+                        DiagnosticLogEntry(
+                            id = "c-${++localLogSeq}",
+                            timestampIso = Instant.now().toString(),
+                            source = "client",
+                            event = "ingest_voice",
+                            status = "failed",
+                            model = cfg.model,
+                            providerUrl = cfg.voiceProvider,
+                            clientRttMs = rttMs,
+                            error = e.message ?: "Voice ingest failed",
+                        ),
+                    )
+                    _ui.update {
+                        it.copy(
+                            voice = it.voice.copy(
+                                stage = VoiceCaptureStage.ERROR,
+                                errorMessage = e.message ?: "خطا در ارسال صوت به سرور",
+                                canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
+                            ),
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            // Stage-1 Git-commit flow: Transcribe ONLY (ZERO Reality DB writes) -> Preview Sheet
+            try {
+                val tr = api.transcribeVoice(
+                    serverUrl = cfg.serverUrl,
+                    wavBytes = recorded.wavBytes,
+                    provider = cfg.voiceProvider,
+                    language = cfg.voiceLanguage,
+                    noiseReduction = cfg.noiseReductionEnabled,
+                    whisperModel = cfg.whisperModel,
+                    apiKey = cfg.apiKey.trim().ifEmpty { null },
+                )
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = tr.telemetry?.timestamp?.ifBlank { Instant.now().toString() }
+                            ?: Instant.now().toString(),
+                        source = "client+server",
+                        event = "voice_transcribe",
+                        status = if (tr.transcript.isNotBlank()) "ok" else "failed",
+                        model = tr.model,
+                        providerUrl = tr.providerUsed,
+                        detail = tr.transcript.take(80),
+                        clientRttMs = rttMs,
+                        serverTotalMs = tr.telemetry?.totalMs,
+                        sttMs = tr.sttMs,
+                        error = if (tr.transcript.isBlank()) "Empty transcript" else null,
+                    ),
+                )
+                if (tr.transcript.isBlank()) {
+                    _ui.update {
+                        it.copy(
+                            serverLogs = logsRes?.logs ?: it.serverLogs,
+                            voice = it.voice.copy(
+                                stage = VoiceCaptureStage.ERROR,
+                                errorMessage = "گفتاری در صدا تشخیص داده نشد. دوباره و واضح‌تر صحبت کنید.",
+                                canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
+                            ),
+                        )
+                    }
+                } else {
+                    _ui.update {
+                        it.copy(
+                            serverLogs = logsRes?.logs ?: it.serverLogs,
+                            connectionState = ConnectionState.CONNECTED,
+                            voice = it.voice.copy(
+                                stage = VoiceCaptureStage.PREVIEW,
+                                transcript = tr.transcript,
+                                providerUsed = tr.providerUsed,
+                                modelUsed = tr.model,
+                                detectedLanguage = tr.language,
+                                sttMs = tr.sttMs,
+                                audioDurationS = tr.audioDurationS,
+                                noiseReduced = tr.noiseReduced || recorded.hardwareNoiseSuppressorActive,
+                                fallbackReason = tr.fallbackReason,
+                                previewClassification = null,
+                                previewClassifyError = null,
+                            ),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = Instant.now().toString(),
+                        source = "client",
+                        event = "voice_transcribe",
+                        status = "failed",
+                        model = cfg.whisperModel,
+                        providerUrl = cfg.voiceProvider,
+                        clientRttMs = rttMs,
+                        error = e.message ?: "Transcription failed",
+                    ),
+                )
+                _ui.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            stage = VoiceCaptureStage.ERROR,
+                            errorMessage = e.message ?: "خطا در ارتباط با سرور برای تبدیل صوت به متن",
+                            canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateVoiceTranscript(text: String) {
+        _ui.update {
+            it.copy(
+                voice = it.voice.copy(
+                    transcript = text,
+                    previewClassifyError = null,
+                ),
+            )
+        }
+    }
+
+    fun toggleVoiceCommitClassify(enabled: Boolean) {
+        _ui.update { it.copy(voice = it.voice.copy(commitWithClassify = enabled)) }
+    }
+
+    fun runSideBranchPreview() {
+        val text = _ui.value.voice.transcript.trim()
+        if (text.isEmpty() || _ui.value.voice.previewClassifyLoading) return
+        val cfg = _ui.value.settings
+        viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    voice = it.voice.copy(
+                        previewClassifyLoading = true,
+                        previewClassifyError = null,
+                    ),
+                )
+            }
+            try {
+                val res = api.previewClassify(
+                    serverUrl = cfg.serverUrl,
+                    request = PreviewClassifyRequestDto(
+                        text = text,
+                        mode = "llm",
+                        model = cfg.model,
+                        baseUrl = cfg.llmBaseUrl,
+                        apiKey = cfg.apiKey.trim().ifEmpty { null },
+                    ),
+                )
+                _ui.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            previewClassifyLoading = false,
+                            previewClassification = res.classificationSideBranch,
+                            previewClassifyMs = res.classificationMs,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _ui.update {
+                    it.copy(
+                        voice = it.voice.copy(
+                            previewClassifyLoading = false,
+                            previewClassifyError = e.message ?: "خطا در پیش‌نمایش شاخهٔ فرعی",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun commitVoiceTranscript() {
+        val voiceState = _ui.value.voice
+        val text = voiceState.transcript.trim()
+        if (text.isEmpty() || voiceState.stage == VoiceCaptureStage.COMMITTING) return
+        val cfg = _ui.value.settings
+
+        viewModelScope.launch {
+            val t0 = System.nanoTime()
+            _ui.update { it.copy(voice = it.voice.copy(stage = VoiceCaptureStage.COMMITTING)) }
+            try {
+                val response = api.ingest(
+                    serverUrl = cfg.serverUrl,
+                    request = IngestRequestDto(
+                        text = text,
+                        mode = "llm",
+                        model = cfg.model,
+                        baseUrl = cfg.llmBaseUrl,
+                        apiKey = cfg.apiKey.trim().ifEmpty { null },
+                        classify = voiceState.commitWithClassify,
+                        sttMs = voiceState.sttMs,
+                        voiceProvider = voiceState.providerUsed.ifBlank { cfg.voiceProvider },
+                    ),
+                )
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                val tel = response.telemetry
+                val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
+                _ui.update {
+                    it.copy(
+                        voice = VoiceCaptureState(),
+                        lastIngest = response,
+                        lastIngestClientRttMs = rttMs,
+                        snapshot = response.snapshot,
+                        serverLogs = logsRes?.logs ?: it.serverLogs,
+                        connectionState = ConnectionState.CONNECTED,
+                    )
+                }
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = tel?.timestamp?.ifBlank { Instant.now().toString() }
+                            ?: Instant.now().toString(),
+                        source = "client+server",
+                        event = "ingest_voice_commit",
+                        status = response.reality.status,
+                        model = tel?.model?.ifBlank { cfg.model } ?: cfg.model,
+                        providerUrl = voiceState.providerUsed.ifBlank { cfg.voiceProvider },
+                        observationId = response.reality.observation?.id,
+                        detail = text.take(80),
+                        clientRttMs = rttMs,
+                        serverTotalMs = tel?.totalMs,
+                        sttMs = voiceState.sttMs,
+                        extractionMs = tel?.extractionMs,
+                        classificationMs = tel?.classificationMs,
+                        acceptedCount = response.reality.outcomes.size,
+                        dropsCount = response.reality.normalizationDrops + response.reality.validationDrops,
+                        providerAttempts = response.reality.providerAttempts,
+                        error = response.reality.error,
+                    ),
+                )
+            } catch (e: Exception) {
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = Instant.now().toString(),
+                        source = "client",
+                        event = "ingest_voice_commit",
+                        status = "failed",
+                        model = cfg.model,
+                        providerUrl = cfg.serverUrl,
+                        detail = text.take(80),
+                        clientRttMs = rttMs,
+                        sttMs = voiceState.sttMs,
+                        error = e.message ?: "Commit failed",
+                    ),
+                )
+                // Preserve user's approved transcript into draftText so nothing spoken is lost!
+                _ui.update {
+                    it.copy(
+                        draftText = text,
+                        bannerError = "ثبت در سرور ناموفق بود (متن در کادر پایین حفظ شد): ${e.message}",
+                        voice = VoiceCaptureState(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelVoiceCapture() {
+        recorderObserveJob?.cancel()
+        speechTimerJob?.cancel()
+        recorder.cancel()
+        viewModelScope.launch(Dispatchers.Main) {
+            androidSpeech.stop()
+        }
+        _ui.update { it.copy(voice = VoiceCaptureState()) }
+    }
+
     fun openLogs() {
         _ui.update {
             it.copy(
@@ -298,6 +886,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         sb.appendLine("=== Zehn Diagnostic Logs ===")
         sb.appendLine("Server: ${state.settings.serverUrl}")
         sb.appendLine("Model: ${state.settings.model} @ ${state.settings.llmBaseUrl}")
+        sb.appendLine("Voice: ${state.settings.voiceProvider} (lang=${state.settings.voiceLanguage}, whisper=${state.settings.whisperModel})")
         sb.appendLine()
         state.clientLogs.forEach { log ->
             sb.append("[${log.timestampIso}] ${log.event} (${log.status}) ")
@@ -312,16 +901,6 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
             sb.appendLine()
         }
         return sb.toString()
-    }
-
-    fun onRecordTapped() {
-        val voiceEnabled = _ui.value.health?.voiceEnabled == true
-        val message = if (voiceEnabled) {
-            "Server supports Whisper voice. Android WAV recorder arrives next in Phase B."
-        } else {
-            "Voice capture (Android WAV -> Local Whisper -> Reality Engine) is wired for Phase B. Use fast text capture below for Phase A."
-        }
-        _ui.update { it.copy(voiceStatusMessage = message) }
     }
 
     fun dismissVoiceNotice() {
@@ -399,6 +978,10 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateBack(): Boolean {
         val state = _ui.value
+        if (state.voice.stage != VoiceCaptureStage.IDLE) {
+            cancelVoiceCapture()
+            return true
+        }
         if (state.activeTrace != null) {
             closeTrace()
             return true

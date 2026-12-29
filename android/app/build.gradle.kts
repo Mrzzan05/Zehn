@@ -13,8 +13,8 @@ android {
         applicationId = "com.zehn.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.5.0-phase-a"
+        versionCode = 2
+        versionName = "0.6.0-phase-b"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

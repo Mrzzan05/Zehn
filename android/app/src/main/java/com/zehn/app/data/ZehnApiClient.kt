@@ -6,6 +6,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -29,6 +30,7 @@ class ZehnApiClient(
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val wavMediaType = "audio/wav".toMediaType()
 
     suspend fun getHealth(serverUrl: String): HealthResponse =
         get("${normalizeServerUrl(serverUrl)}/api/health")
@@ -55,6 +57,80 @@ class ZehnApiClient(
     suspend fun ingest(serverUrl: String, request: IngestRequestDto): IngestResponse {
         val bodyStr = json.encodeToString(request)
         return postJson("${normalizeServerUrl(serverUrl)}/api/ingest", bodyStr)
+    }
+
+    suspend fun previewClassify(
+        serverUrl: String,
+        request: PreviewClassifyRequestDto,
+    ): PreviewClassifyResponse {
+        val bodyStr = json.encodeToString(request)
+        return postJson("${normalizeServerUrl(serverUrl)}/api/preview/classify", bodyStr)
+    }
+
+    suspend fun transcribeVoice(
+        serverUrl: String,
+        wavBytes: ByteArray,
+        provider: String = ClientSettings.VOICE_PROVIDER_AUTO,
+        language: String = ClientSettings.VOICE_LANGUAGE_AUTO,
+        noiseReduction: Boolean = true,
+        whisperModel: String = ClientSettings.DEFAULT_WHISPER_MODEL,
+        geminiModel: String = ClientSettings.GEMINI_FLASH_MODEL,
+        apiKey: String? = null,
+    ): TranscribeResponse = withContext(Dispatchers.IO) {
+        val bodyBuilder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                "zehn_observation.wav",
+                wavBytes.toRequestBody(wavMediaType),
+            )
+            .addFormDataPart("provider", provider)
+            .addFormDataPart("language", language)
+            .addFormDataPart("noise_reduction", noiseReduction.toString())
+            .addFormDataPart("whisper_model", whisperModel)
+            .addFormDataPart("gemini_model", geminiModel)
+        if (!apiKey.isNullOrBlank()) {
+            bodyBuilder.addFormDataPart("api_key", apiKey.trim())
+        }
+        val url = "${normalizeServerUrl(serverUrl)}/api/voice/transcribe"
+        val request = try {
+            Request.Builder().url(url).post(bodyBuilder.build()).build()
+        } catch (e: IllegalArgumentException) {
+            throw ZehnApiException("Invalid URL: $url", cause = e)
+        }
+        executeAndDecode(request)
+    }
+
+    suspend fun ingestVoice(
+        serverUrl: String,
+        wavBytes: ByteArray,
+        settings: ClientSettings,
+    ): VoiceIngestResponse = withContext(Dispatchers.IO) {
+        val bodyBuilder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                "zehn_observation.wav",
+                wavBytes.toRequestBody(wavMediaType),
+            )
+            .addFormDataPart("voice_provider", settings.voiceProvider)
+            .addFormDataPart("language", settings.voiceLanguage)
+            .addFormDataPart("noise_reduction", settings.noiseReductionEnabled.toString())
+            .addFormDataPart("whisper_model", settings.whisperModel)
+            .addFormDataPart("mode", "llm")
+            .addFormDataPart("model", settings.model)
+            .addFormDataPart("base_url", settings.llmBaseUrl)
+            .addFormDataPart("classify", settings.classifyEnabled.toString())
+        if (settings.apiKey.isNotBlank()) {
+            bodyBuilder.addFormDataPart("api_key", settings.apiKey.trim())
+        }
+        val url = "${normalizeServerUrl(serverUrl)}/api/ingest/voice"
+        val request = try {
+            Request.Builder().url(url).post(bodyBuilder.build()).build()
+        } catch (e: IllegalArgumentException) {
+            throw ZehnApiException("Invalid URL: $url", cause = e)
+        }
+        executeAndDecode(request)
     }
 
     suspend fun seedDemo(serverUrl: String, reset: Boolean = true): SnapshotResponse {

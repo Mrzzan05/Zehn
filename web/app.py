@@ -29,7 +29,7 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -45,6 +45,14 @@ from reality.projections import (
     detect_fragmentation_candidates,
     normalize_entity_label,
 )
+from reality.schemas import Observation
+from voice import (
+    DEFAULT_GEMINI_AUDIO_MODEL,
+    DEFAULT_WHISPER_MODEL,
+    STTInvalidAudio,
+    STTProviderUnavailable,
+    VoiceService,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
@@ -55,11 +63,14 @@ app = FastAPI(
         "Read-only visualization & live demonstration UI over Zehn's Reality "
         "Projections and shared runtime. Not part of the Reality Engine."
     ),
-    version="0.5.0",
+    version="0.6.0",
 )
 
 DEFAULT_MODEL = "gemma3:4b"
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+# Shared pluggable STT service (strictly isolated from Reality Core).
+_VOICE_SERVICE = VoiceService()
 
 # Ephemeral in-memory ring buffer for operational diagnostics & latency profiling.
 # Holds NO Reality state and NEVER stores API keys or authorization headers.
@@ -240,6 +251,78 @@ class IngestRequest(BaseModel):
     classify: bool = False
     replay_claims: Any = None
     replay_proposals: Any = None
+    # Optional client-forwarded voice timing metadata when committing after preview.
+    stt_ms: float | None = Field(default=None, ge=0.0)
+    voice_provider: str | None = None
+
+
+class PreviewClassifyRequest(BaseModel):
+    """Isolated dry-run classification preview before committing an Observation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1)
+    mode: str = Field(default="llm", pattern="^(llm|replay)$")
+    model: str | None = None
+    base_url: str = "http://127.0.0.1:11434/v1"
+    api_key: str | None = None
+    timeout: float = Field(default=180.0, gt=0)
+    structured_output: bool = True
+    replay_proposals: Any = None
+
+
+def _serialize_classification_branch(branch: Any) -> dict[str, Any] | None:
+    if branch is None:
+        return None
+    return {
+        "status": branch.status,
+        "isolated": True,
+        "stored": False,
+        "error_type": branch.error_type,
+        "accepted": [
+            {
+                "semantic_type": p.semantic_type,
+                "subject": p.candidate_subject_descriptor.label
+                if p.candidate_subject_descriptor
+                else None,
+                "predicate": p.predicate,
+                "object_text": p.object_text,
+                "confidence": p.classification_confidence,
+                "derivation_type": p.derivation_metadata.derivation_type,
+                "engine": p.derivation_metadata.engine,
+                "temporal_markers": [
+                    {"label": m.label, "value": m.value} for m in p.temporal_markers
+                ],
+            }
+            for p in branch.accepted
+        ],
+        "dropped": [
+            {
+                "reason_code": d.reason_code,
+                "error_type": d.error_type,
+                "details": [
+                    {"type": det.type, "loc": list(det.loc), "msg": det.msg}
+                    for det in d.details
+                ],
+            }
+            for d in branch.dropped
+        ],
+    }
+
+
+def _serialize_transcription(result: Any) -> dict[str, Any]:
+    return {
+        "transcript": result.text,
+        "language": result.language,
+        "language_probability": result.language_probability,
+        "provider_used": result.provider_used,
+        "model": result.model,
+        "stt_ms": result.stt_ms,
+        "audio_duration_s": result.audio_duration_s,
+        "noise_reduced": result.noise_reduced,
+        "fallback_reason": result.fallback_reason,
+        "raw_attempts": list(result.raw_attempts),
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -258,13 +341,17 @@ def api_health() -> dict[str, Any]:
         (os.environ.get("GEMINI_API_KEY") or "").strip()
         or (os.environ.get("ZEHN_LLM_API_KEY") or "").strip()
     )
+    voice_providers = _VOICE_SERVICE.available_providers()
+    voice_ready = any(p["available"] for p in voice_providers if p["id"] != "auto")
     return {
         "status": "ok",
         "service": "zehn-api",
         "api_version": app.version,
         "core_tag": "v1.0-thesis",
         "default_model": DEFAULT_MODEL,
-        "voice_enabled": False,
+        "voice_enabled": voice_ready,
+        "default_voice_provider": "auto",
+        "voice_providers": voice_providers,
         "gemini_env_key_configured": gemini_env,
         "counts": {
             "observations": len(snap.observations),
@@ -526,40 +613,7 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
         branch = runtime.classify_isolated(run.observation)
         if branch is not None:
             classification_ms = round((time.perf_counter() - t_cls_start) * 1000.0, 1)
-            classification_data = {
-                "status": branch.status,
-                "isolated": True,
-                "stored": False,
-                "error_type": branch.error_type,
-                "accepted": [
-                    {
-                        "semantic_type": p.semantic_type,
-                        "subject": p.candidate_subject_descriptor.label
-                        if p.candidate_subject_descriptor
-                        else None,
-                        "predicate": p.predicate,
-                        "object_text": p.object_text,
-                        "confidence": p.classification_confidence,
-                        "derivation_type": p.derivation_metadata.derivation_type,
-                        "engine": p.derivation_metadata.engine,
-                        "temporal_markers": [
-                            {"label": m.label, "value": m.value} for m in p.temporal_markers
-                        ],
-                    }
-                    for p in branch.accepted
-                ],
-                "dropped": [
-                    {
-                        "reason_code": d.reason_code,
-                        "error_type": d.error_type,
-                        "details": [
-                            {"type": det.type, "loc": list(det.loc), "msg": det.msg}
-                            for det in d.details
-                        ],
-                    }
-                    for d in branch.dropped
-                ],
-            }
+            classification_data = _serialize_classification_branch(branch)
 
     snapshot = _snapshot_payload()
     total_ms = round((time.perf_counter() - t_total_start) * 1000.0, 1)
@@ -567,18 +621,19 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
     telemetry = _record_log(
         {
             "timestamp": _iso(datetime.now(timezone.utc)),
-            "event": "ingest_text",
+            "event": "ingest_voice_commit" if req.voice_provider else "ingest_text",
             "status": "ok" if run.status == "ok" else "failed",
             "mode": req.mode,
             "model": req.model or "replay",
             "provider_url": sanitized_provider if req.mode == "llm" else "replay",
+            "voice_provider": req.voice_provider,
             "observation_id": run.observation.id if run.observation else None,
             "text_preview": req.text.strip()[:80],
             "accepted_count": len(outcomes_data),
             "normalization_drops": run.normalization_drops,
             "validation_drops": run.validation_drops,
             "provider_attempts": run.provider_attempts,
-            "stt_ms": None,
+            "stt_ms": req.stt_ms,
             "extraction_ms": extraction_ms,
             "classification_ms": classification_ms,
             "total_ms": total_ms,
@@ -605,6 +660,256 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
         "classification_side_branch": classification_data,
         "telemetry": telemetry,
         "snapshot": snapshot,
+    }
+
+
+@app.post("/api/preview/classify")
+def api_preview_classify(req: PreviewClassifyRequest) -> dict[str, Any]:
+    """
+    Isolated side-branch preview BEFORE committing an Observation.
+    Writes ZERO rows to Reality DB or Audit DB (RFC-004 I-31 / I-32).
+    """
+    if not req.text.strip():
+        raise HTTPException(status_code=422, detail="Text must not be blank")
+
+    t0 = time.perf_counter()
+    sanitized_provider = _sanitize_provider_url(req.base_url)
+    resolved_api_key = _resolve_api_key(req.api_key, req.base_url)
+
+    try:
+        if req.mode == "replay":
+            runtime = create_runtime(
+                replay_steps=[[]],
+                replay_classification_steps=[
+                    req.replay_proposals if req.replay_proposals is not None else []
+                ],
+                classify=True,
+            )
+        else:
+            if not req.model or not req.model.strip():
+                raise HTTPException(status_code=422, detail="model is required when mode='llm'")
+            runtime = create_runtime(
+                model=req.model,
+                base_url=req.base_url,
+                api_key=resolved_api_key,
+                timeout=req.timeout,
+                structured_output=req.structured_output,
+                classify=True,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Ephemeral draft Observation (id=0, never persisted to SQLite).
+    draft_obs = Observation(id=0, raw_text=req.text.strip())
+    branch = runtime.classify_isolated(draft_obs)
+    classification_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    serialized = _serialize_classification_branch(branch)
+
+    telemetry = _record_log(
+        {
+            "timestamp": _iso(datetime.now(timezone.utc)),
+            "event": "preview_classify",
+            "status": "ok" if branch and branch.status == "ok" else "failed",
+            "mode": req.mode,
+            "model": req.model or "replay",
+            "provider_url": sanitized_provider if req.mode == "llm" else "replay",
+            "observation_id": None,
+            "text_preview": req.text.strip()[:80],
+            "accepted_count": len(branch.accepted) if branch else 0,
+            "normalization_drops": 0,
+            "validation_drops": len(branch.dropped) if branch else 0,
+            "provider_attempts": branch.calls if branch else 0,
+            "stt_ms": None,
+            "extraction_ms": None,
+            "classification_ms": classification_ms,
+            "total_ms": classification_ms,
+            "error": branch.error_type if branch and branch.error_type else None,
+        }
+    )
+
+    return {
+        "text": req.text.strip(),
+        "isolated": True,
+        "stored": False,
+        "classification_side_branch": serialized,
+        "classification_ms": classification_ms,
+        "telemetry": telemetry,
+    }
+
+
+@app.post("/api/voice/transcribe")
+def api_voice_transcribe(
+    file: UploadFile = File(...),
+    provider: str = Form("auto"),
+    language: str = Form("auto"),
+    noise_reduction: bool = Form(True),
+    whisper_model: str = Form(DEFAULT_WHISPER_MODEL),
+    gemini_model: str = Form(DEFAULT_GEMINI_AUDIO_MODEL),
+    api_key: str | None = Form(None),
+) -> dict[str, Any]:
+    """
+    Stage-1 Voice STT endpoint (Preview-before-Commit).
+    Transcribes uploaded 16-bit PCM WAV via pluggable VoiceService without
+    touching Reality DB so the user can review/edit before committing.
+    """
+    t0 = time.perf_counter()
+    wav_bytes = file.file.read()
+    clean_key = api_key.strip() if api_key and api_key.strip() else None
+
+    try:
+        result = _VOICE_SERVICE.transcribe(
+            wav_bytes,
+            provider=provider,
+            language=language,
+            noise_reduction=noise_reduction,
+            api_key=clean_key,
+            whisper_model=whisper_model,
+            gemini_model=gemini_model,
+        )
+    except STTInvalidAudio as exc:
+        _record_log(
+            {
+                "timestamp": _iso(datetime.now(timezone.utc)),
+                "event": "voice_transcribe",
+                "status": "failed",
+                "mode": "voice",
+                "model": whisper_model,
+                "provider_url": provider,
+                "voice_provider": provider,
+                "observation_id": None,
+                "text_preview": "",
+                "accepted_count": 0,
+                "normalization_drops": 0,
+                "validation_drops": 0,
+                "provider_attempts": 0,
+                "stt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "extraction_ms": None,
+                "classification_ms": None,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "error": str(exc),
+            }
+        )
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except STTProviderUnavailable as exc:
+        _record_log(
+            {
+                "timestamp": _iso(datetime.now(timezone.utc)),
+                "event": "voice_transcribe",
+                "status": "failed",
+                "mode": "voice",
+                "model": whisper_model,
+                "provider_url": provider,
+                "voice_provider": provider,
+                "observation_id": None,
+                "text_preview": "",
+                "accepted_count": 0,
+                "normalization_drops": 0,
+                "validation_drops": 0,
+                "provider_attempts": 1,
+                "stt_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "extraction_ms": None,
+                "classification_ms": None,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "error": str(exc),
+            }
+        )
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    telemetry = _record_log(
+        {
+            "timestamp": _iso(datetime.now(timezone.utc)),
+            "event": "voice_transcribe",
+            "status": "ok",
+            "mode": "voice",
+            "model": result.model,
+            "provider_url": result.provider_used,
+            "voice_provider": result.provider_used,
+            "fallback_reason": result.fallback_reason,
+            "observation_id": None,
+            "text_preview": result.text[:80],
+            "accepted_count": 0,
+            "normalization_drops": 0,
+            "validation_drops": 0,
+            "provider_attempts": len(result.raw_attempts) or 1,
+            "stt_ms": result.stt_ms,
+            "extraction_ms": None,
+            "classification_ms": None,
+            "total_ms": total_ms,
+            "error": None,
+        }
+    )
+
+    return {
+        **_serialize_transcription(result),
+        "telemetry": telemetry,
+    }
+
+
+@app.post("/api/ingest/voice")
+def api_ingest_voice(
+    file: UploadFile = File(...),
+    voice_provider: str = Form("auto"),
+    language: str = Form("auto"),
+    noise_reduction: bool = Form(True),
+    whisper_model: str = Form(DEFAULT_WHISPER_MODEL),
+    gemini_model: str = Form(DEFAULT_GEMINI_AUDIO_MODEL),
+    mode: str = Form("llm"),
+    model: str | None = Form(None),
+    base_url: str = Form("http://127.0.0.1:11434/v1"),
+    api_key: str | None = Form(None),
+    timeout: float = Form(180.0),
+    structured_output: bool = Form(True),
+    classify: bool = Form(False),
+) -> dict[str, Any]:
+    """
+    One-shot hands-free Voice -> STT -> Reality Engine -> Snapshot pipeline.
+    Preserves full per-stage telemetry (stt_ms, extraction_ms, classification_ms, total_ms).
+    """
+    t_total_start = time.perf_counter()
+    wav_bytes = file.file.read()
+    clean_key = api_key.strip() if api_key and api_key.strip() else None
+
+    try:
+        stt_result = _VOICE_SERVICE.transcribe(
+            wav_bytes,
+            provider=voice_provider,
+            language=language,
+            noise_reduction=noise_reduction,
+            api_key=clean_key,
+            whisper_model=whisper_model,
+            gemini_model=gemini_model,
+        )
+    except STTInvalidAudio as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except STTProviderUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if not stt_result.text.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="No speech detected in audio clip (empty transcript).",
+        )
+
+    ingest_res = api_ingest(
+        IngestRequest(
+            text=stt_result.text,
+            mode=mode,
+            model=model,
+            base_url=base_url,
+            api_key=clean_key,
+            timeout=timeout,
+            structured_output=structured_output,
+            classify=classify,
+            stt_ms=stt_result.stt_ms,
+            voice_provider=stt_result.provider_used,
+        )
+    )
+    # Keep end-to-end wall clock accurate in the returned payload too.
+    ingest_res["telemetry"]["total_ms"] = round((time.perf_counter() - t_total_start) * 1000.0, 1)
+    return {
+        "transcription": _serialize_transcription(stt_result),
+        **ingest_res,
     }
 
 

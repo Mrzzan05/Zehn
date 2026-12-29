@@ -1,10 +1,14 @@
 package com.zehn.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,16 +44,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zehn.app.ui.ConnectionState
 import com.zehn.app.ui.MainTab
 import com.zehn.app.ui.TimelineSubTab
+import com.zehn.app.ui.VoiceCaptureStage
 import com.zehn.app.ui.ZehnViewModel
 import com.zehn.app.ui.components.ProvenanceSheet
 import com.zehn.app.ui.components.SettingsDialog
+import com.zehn.app.ui.components.VoiceCaptureSheet
 import com.zehn.app.ui.screens.EntityProfileScreen
 import com.zehn.app.ui.screens.HomeScreen
 import com.zehn.app.ui.screens.RealityScreen
@@ -75,8 +83,37 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ZehnApp(vm: ZehnViewModel = viewModel()) {
     val ui by vm.ui.collectAsState()
+    val context = LocalContext.current
 
-    BackHandler(enabled = ui.currentEntityId != null || ui.activeTab != MainTab.HOME || ui.activeTrace != null || ui.showSettings) {
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            vm.startVoiceCapture()
+        } else {
+            vm.onMicPermissionDenied()
+        }
+    }
+
+    val requestVoiceCapture: () -> Unit = {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            vm.startVoiceCapture()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    BackHandler(
+        enabled = ui.voice.stage != VoiceCaptureStage.IDLE ||
+            ui.currentEntityId != null ||
+            ui.activeTab != MainTab.HOME ||
+            ui.activeTrace != null ||
+            ui.showSettings,
+    ) {
         vm.navigateBack()
     }
 
@@ -197,7 +234,7 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                         ui = ui,
                         onDraftChanged = vm::updateDraftText,
                         onSendDraft = vm::ingestDraft,
-                        onRecordTapped = vm::onRecordTapped,
+                        onRecordTapped = requestVoiceCapture,
                         onDismissVoiceNotice = vm::dismissVoiceNotice,
                         onDismissLastIngest = vm::dismissLastIngest,
                         onOpenCategory = vm::openRealityCategory,
@@ -237,6 +274,22 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    if (ui.voice.stage != VoiceCaptureStage.IDLE) {
+        VoiceCaptureSheet(
+            voice = ui.voice,
+            configuredProvider = ui.settings.voiceProvider,
+            noiseReductionEnabled = ui.settings.noiseReductionEnabled,
+            onStopRecording = vm::stopVoiceRecording,
+            onCancel = vm::cancelVoiceCapture,
+            onTranscriptChanged = vm::updateVoiceTranscript,
+            onToggleCommitClassify = vm::toggleVoiceCommitClassify,
+            onRunSideBranchPreview = vm::runSideBranchPreview,
+            onCommit = vm::commitVoiceTranscript,
+            onRetry = requestVoiceCapture,
+            onSwitchToAndroidSpeech = vm::switchToAndroidSpeechFallback,
+        )
     }
 
     ui.activeTrace?.let { trace ->

@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from reality import db
 from tests.support.stub_llm_server import StubLLMServer, chat_completion
+from voice import TranscriptionResult, VoiceService, make_sine_wav
+import web.app as web_app_module
 from web.app import app
 
 WEB_SOURCE = Path(__file__).resolve().parents[2] / "web" / "app.py"
@@ -144,9 +146,12 @@ def test_health_and_bilingual_read_only_search():
     assert health.status_code == 200
     hbody = health.json()
     assert hbody["status"] == "ok"
+    assert hbody["api_version"] == "0.6.0"
     assert hbody["core_tag"] == "v1.0-thesis"
     assert hbody["default_model"] == "gemma3:4b"
-    assert hbody["voice_enabled"] is False
+    assert hbody["default_voice_provider"] == "auto"
+    provider_ids = {p["id"] for p in hbody["voice_providers"]}
+    assert {"auto", "faster-whisper", "gemini", "tinyasr"}.issubset(provider_ids)
     assert hbody["counts"]["observations"] == 0
 
     # Empty search returns empty lists cleanly.
@@ -233,3 +238,120 @@ def test_ingest_records_stage_telemetry_and_logs_without_leaking_api_key():
             },
         )
     assert res_blank.status_code == 200
+
+
+class _FakeVoiceSTT:
+    name = "faster-whisper"
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def is_available(self) -> bool:
+        return True
+
+    def transcribe(self, wav_bytes: bytes, *, language=None, prompt=None) -> TranscriptionResult:
+        return TranscriptionResult(
+            text=self._text,
+            language=language or "fa",
+            language_probability=0.99,
+            provider_used=self.name,
+            model="faster-whisper/small",
+            stt_ms=128.4,
+            audio_duration_s=0.6,
+        )
+
+
+def test_voice_transcribe_preview_classify_and_one_shot_voice_ingest(monkeypatch):
+    client = TestClient(app)
+    client.delete("/api/logs")
+    fake_service = VoiceService(
+        providers={"faster-whisper": _FakeVoiceSTT("سارا در شرکت آکمه کار می‌کند")}
+    )
+    monkeypatch.setattr(web_app_module, "_VOICE_SERVICE", fake_service)
+
+    wav = make_sine_wav(duration_s=0.6)
+    secret = "VOICE-SECRET-SHOULD-NEVER-APPEAR"
+
+    # 1. Stage-1 Voice Transcribe (Preview before Commit): MUST NOT touch Reality DB.
+    tr = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("clip.wav", wav, "audio/wav")},
+        data={
+            "provider": "auto",
+            "language": "fa",
+            "noise_reduction": "true",
+            "api_key": secret,
+        },
+    )
+    assert tr.status_code == 200
+    tr_body = tr.json()
+    assert tr_body["transcript"] == "سارا در شرکت آکمه کار می‌کند"
+    assert tr_body["provider_used"] == "faster-whisper"
+    assert tr_body["noise_reduced"] is True
+    assert tr_body["stt_ms"] == 128.4
+    assert secret not in json.dumps(tr_body)
+    assert client.get("/api/snapshot").json()["counts"]["observations"] == 0
+
+    # 2. Isolated Side-Branch Preview BEFORE Commit: MUST NOT write to Reality DB.
+    proposal = {
+        "source_observation_id": "0",
+        "semantic_type": "Fact",
+        "candidate_subject_descriptor": {"label": "سارا", "attributes": []},
+        "predicate": "works_at",
+        "object_text": "شرکت آکمه",
+        "temporal_markers": [],
+        "classification_confidence": 0.91,
+        "derivation_metadata": {"derivation_type": "explicit", "engine": "qwen-stub"},
+    }
+    with StubLLMServer() as server:
+        server.add_json(chat_completion(json.dumps({"proposals": [proposal]})))
+        prev = client.post(
+            "/api/preview/classify",
+            json={
+                "text": tr_body["transcript"],
+                "mode": "llm",
+                "model": "qwen-stub",
+                "base_url": server.base_url,
+                "api_key": secret,
+            },
+        )
+    assert prev.status_code == 200
+    prev_body = prev.json()
+    assert prev_body["isolated"] is True
+    assert prev_body["stored"] is False
+    assert len(prev_body["classification_side_branch"]["accepted"]) == 1
+    assert secret not in json.dumps(prev_body)
+    assert client.get("/api/snapshot").json()["counts"]["observations"] == 0
+
+    # 3. One-shot Voice Ingest -> Reality Engine -> Snapshot with unified telemetry.
+    rel = {
+        "assertion_type": "relationship",
+        "subject_text": "سارا",
+        "subject_type": "Person",
+        "predicate": "works_at",
+        "object_text": "شرکت آکمه",
+        "object_type": "Company",
+    }
+    with StubLLMServer() as server:
+        server.add_json(chat_completion(json.dumps({"claims": [rel]})))
+        ing = client.post(
+            "/api/ingest/voice",
+            files={"file": ("clip.wav", wav, "audio/wav")},
+            data={
+                "voice_provider": "auto",
+                "language": "fa",
+                "model": "qwen-stub",
+                "base_url": server.base_url,
+                "api_key": secret,
+            },
+        )
+    assert ing.status_code == 200
+    ing_body = ing.json()
+    assert ing_body["transcription"]["transcript"] == "سارا در شرکت آکمه کار می‌کند"
+    assert ing_body["reality"]["status"] == "ok"
+    assert ing_body["telemetry"]["stt_ms"] == 128.4
+    assert ing_body["telemetry"]["extraction_ms"] >= 0.0
+    assert ing_body["snapshot"]["counts"]["observations"] == 1
+    assert ing_body["snapshot"]["counts"]["relationships"] == 1
+    assert secret not in json.dumps(ing_body)
+    assert secret not in json.dumps(client.get("/api/logs").json())

@@ -89,6 +89,7 @@ import com.zehn.app.ui.components.formatCompactTimestamp
 import com.zehn.app.ui.components.formatDurationMs
 import com.zehn.app.ui.components.formatTripleChip
 import com.zehn.app.ui.components.semanticCategoryColor
+import com.zehn.app.ui.components.voiceProviderDisplayName
 import com.zehn.app.ui.theme.ZehnSpacing
 import com.zehn.app.ui.theme.ZehnTheme
 import com.zehn.app.ui.theme.toPersianDigits
@@ -129,7 +130,8 @@ fun HomeScreen(
             CaptureHubSurface(
                 draftText = ui.draftText,
                 isIngesting = ui.isIngesting,
-                voiceEnabled = ui.health?.voiceEnabled == true,
+                voiceProvider = ui.settings.voiceProvider,
+                previewBeforeCommit = ui.settings.previewBeforeCommit,
                 modelLabel = ui.settings.model,
                 classifyEnabled = ui.settings.classifyEnabled,
                 voiceStatusMessage = ui.voiceStatusMessage,
@@ -319,7 +321,8 @@ fun HomeScreen(
 private fun CaptureHubSurface(
     draftText: String,
     isIngesting: Boolean,
-    voiceEnabled: Boolean,
+    voiceProvider: String,
+    previewBeforeCommit: Boolean,
     modelLabel: String,
     classifyEnabled: Boolean,
     voiceStatusMessage: String?,
@@ -451,15 +454,14 @@ private fun CaptureHubSurface(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = if (voiceEnabled) "ضبط مشاهدهٔ صوتی" else "ثبت صوتی (آمادهٔ فاز B)",
+                            text = "ضبط مشاهدهٔ صوتی",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onSurface,
                         )
                         Text(
-                            text = if (voiceEnabled) {
-                                "تبدیل دقیق با Whisper لوکال"
-                            } else {
-                                "مسیر صدا ← Whisper ← موتور واقعیت"
+                            text = buildString {
+                                append(voiceProviderDisplayName(voiceProvider))
+                                append(if (previewBeforeCommit) " · پیش‌نمایش قبل از ثبت" else " · ثبت مستقیم")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -846,6 +848,7 @@ private fun LastIngestSurface(
                 append("پذیرفته‌شده: ${ingest.reality.outcomes.size.toPersianDigits()}")
                 val drops = ingest.reality.normalizationDrops + ingest.reality.validationDrops
                 if (drops > 0) append(" · ردشده در فایروال: ${drops.toPersianDigits()}")
+                ingest.telemetry?.sttMs?.let { append(" · صدا ${formatDurationMs(it)}") }
                 ingest.telemetry?.extractionMs?.let { append(" · استخراج ${formatDurationMs(it)}") }
                 ingest.telemetry?.classificationMs?.let { append(" · دسته‌بندی ${formatDurationMs(it)}") }
             }

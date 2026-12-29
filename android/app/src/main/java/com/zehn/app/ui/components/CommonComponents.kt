@@ -341,6 +341,11 @@ fun SettingsDialog(
     var apiKey by remember(current) { mutableStateOf(current.apiKey) }
     var showApiKey by remember { mutableStateOf(false) }
     var classifyEnabled by remember(current) { mutableStateOf(current.classifyEnabled) }
+    var voiceProvider by remember(current) { mutableStateOf(current.voiceProvider) }
+    var voiceLanguage by remember(current) { mutableStateOf(current.voiceLanguage) }
+    var whisperModel by remember(current) { mutableStateOf(current.whisperModel) }
+    var noiseReductionEnabled by remember(current) { mutableStateOf(current.noiseReductionEnabled) }
+    var previewBeforeCommit by remember(current) { mutableStateOf(current.previewBeforeCommit) }
 
     val isRemoteLlm = llmBaseUrl.contains("googleapis.com", ignoreCase = true) ||
         (!llmBaseUrl.contains("127.0.0.1") && !llmBaseUrl.contains("localhost"))
@@ -517,6 +522,116 @@ fun SettingsDialog(
 
                 HorizontalDivider(color = ZehnColors.Border)
 
+                Text(
+                    text = "Voice STT Provider",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ZehnColors.TextSecondary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        ClientSettings.VOICE_PROVIDER_AUTO to "Auto (Smart)",
+                        ClientSettings.VOICE_PROVIDER_WHISPER to "Local Whisper",
+                        ClientSettings.VOICE_PROVIDER_GEMINI to "Gemini Audio",
+                        ClientSettings.VOICE_PROVIDER_ANDROID to "Android Speech",
+                        ClientSettings.VOICE_PROVIDER_TINYASR to "TinyASR (Exp)",
+                    ).forEach { (id, label) ->
+                        FilterChip(
+                            selected = voiceProvider == id,
+                            onClick = { voiceProvider = id },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Voice Language",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ZehnColors.TextSecondary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        ClientSettings.VOICE_LANGUAGE_AUTO to "Auto (FA/EN)",
+                        ClientSettings.VOICE_LANGUAGE_FA to "فارسی (FA)",
+                        ClientSettings.VOICE_LANGUAGE_EN to "English (EN)",
+                    ).forEach { (id, label) ->
+                        FilterChip(
+                            selected = voiceLanguage == id,
+                            onClick = { voiceLanguage = id },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                if (voiceProvider == ClientSettings.VOICE_PROVIDER_AUTO ||
+                    voiceProvider == ClientSettings.VOICE_PROVIDER_WHISPER
+                ) {
+                    Text(
+                        text = "Local Whisper Model (CPU int8)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ZehnColors.TextSecondary,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("tiny", "base", "small", "medium").forEach { size ->
+                            FilterChip(
+                                selected = whisperModel == size,
+                                onClick = { whisperModel = size },
+                                label = { Text(size) },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Preview Before Commit (Git-style)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Review/edit transcript & side branch before Reality commit",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZehnColors.TextMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = previewBeforeCommit,
+                        onCheckedChange = { previewBeforeCommit = it },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "DSP Noise Reduction",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Hardware NoiseSuppressor + high-pass silence trim",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZehnColors.TextMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = noiseReductionEnabled,
+                        onCheckedChange = { noiseReductionEnabled = it },
+                    )
+                }
+
+                HorizontalDivider(color = ZehnColors.Border)
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -561,6 +676,11 @@ fun SettingsDialog(
                                     llmBaseUrl = llmBaseUrl,
                                     apiKey = apiKey,
                                     classifyEnabled = classifyEnabled,
+                                    voiceProvider = voiceProvider,
+                                    voiceLanguage = voiceLanguage,
+                                    whisperModel = whisperModel,
+                                    noiseReductionEnabled = noiseReductionEnabled,
+                                    previewBeforeCommit = previewBeforeCommit,
                                 ),
                             )
                         },

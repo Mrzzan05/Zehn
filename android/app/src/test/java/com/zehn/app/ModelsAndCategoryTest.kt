@@ -4,14 +4,21 @@ import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.HealthResponse
 import com.zehn.app.data.IngestRequestDto
 import com.zehn.app.data.IngestResponse
+import com.zehn.app.data.PreviewClassifyResponse
 import com.zehn.app.data.ServerLogsResponse
 import com.zehn.app.data.SnapshotResponse
 import com.zehn.app.data.TraceResponse
+import com.zehn.app.data.TranscribeResponse
 import com.zehn.app.data.displayString
 import com.zehn.app.data.localSearchSnapshot
 import com.zehn.app.data.normalizeBilingualQuery
 import com.zehn.app.data.normalizeServerUrl
+import com.zehn.app.ui.components.formatElapsedTimer
 import com.zehn.app.ui.theme.toPersianDigits
+import com.zehn.app.voice.computeNormalizedRms
+import com.zehn.app.voice.encodePcm16AsWav
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -275,5 +282,79 @@ class ModelsAndCategoryTest {
     fun persianDigitsHelperFormatsUiNumbersCleanly() {
         assertEquals("۱۴", 14.toPersianDigits())
         assertEquals("۲۰۲۶-۱۲-۲۹ · ۱۳:۲۰", "2026-12-29 · 13:20".toPersianDigits())
+        assertEquals("00:06", formatElapsedTimer(6_400L))
+        assertEquals("01:05", formatElapsedTimer(65_000L))
+    }
+
+    @Test
+    fun wavEncoderWritesValidRiffPcm16HeaderAndRmsComputesBounds() {
+        val pcm = ByteArray(3200) // 0.1s @ 16kHz 16-bit mono
+        val wav = encodePcm16AsWav(pcm, sampleRate = 16_000, channels = 1, bitsPerSample = 16)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(wav, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+
+        val buf = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(36 + pcm.size, buf.getInt(4))
+        assertEquals(1.toShort(), buf.getShort(20)) // PCM format
+        assertEquals(1.toShort(), buf.getShort(22)) // mono
+        assertEquals(16_000, buf.getInt(24)) // sample rate
+        assertEquals(16.toShort(), buf.getShort(34)) // bits per sample
+        assertEquals(pcm.size, buf.getInt(40)) // data size
+
+        val silence = ShortArray(160) { 0 }
+        assertEquals(0f, computeNormalizedRms(silence, silence.size), 0.0001f)
+        val speech = ShortArray(160) { 4000 }
+        val speechRms = computeNormalizedRms(speech, speech.size)
+        assertTrue(speechRms > 0.3f && speechRms <= 1.0f)
+    }
+
+    @Test
+    fun deserializesTranscribeAndPreviewClassifyResponses() {
+        val tr = json.decodeFromString<TranscribeResponse>(
+            """
+            {
+              "transcript": "امروز با علی جلسه داشتم",
+              "language": "fa",
+              "language_probability": 0.98,
+              "provider_used": "faster-whisper",
+              "model": "faster-whisper/small",
+              "stt_ms": 612.4,
+              "audio_duration_s": 2.3,
+              "noise_reduced": true,
+              "fallback_reason": "gemini key not configured; routed to local faster-whisper",
+              "raw_attempts": [{"provider": "faster-whisper", "status": "ok", "stt_ms": 612.4}]
+            }
+            """.trimIndent(),
+        )
+        assertEquals("امروز با علی جلسه داشتم", tr.transcript)
+        assertEquals("faster-whisper", tr.providerUsed)
+        assertTrue(tr.noiseReduced)
+        assertEquals(612.4, tr.sttMs, 0.01)
+
+        val preview = json.decodeFromString<PreviewClassifyResponse>(
+            """
+            {
+              "text": "امروز با علی جلسه داشتم",
+              "isolated": true,
+              "stored": false,
+              "classification_ms": 395.0,
+              "classification_side_branch": {
+                "status": "ok",
+                "isolated": true,
+                "stored": false,
+                "accepted": [
+                  {"semantic_type": "Event", "subject": "علی", "predicate": "met_with", "object_text": "من", "confidence": 0.9}
+                ],
+                "dropped": []
+              }
+            }
+            """.trimIndent(),
+        )
+        assertTrue(preview.isolated)
+        assertFalse(preview.stored)
+        assertEquals(1, preview.classificationSideBranch!!.accepted.size)
     }
 }

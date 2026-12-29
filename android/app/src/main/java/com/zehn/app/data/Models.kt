@@ -22,6 +22,14 @@ data class HealthCounts(
 )
 
 @Serializable
+data class VoiceProviderCapabilityDto(
+    val id: String,
+    val label: String,
+    val kind: String = "",
+    val available: Boolean = false,
+)
+
+@Serializable
 data class HealthResponse(
     val status: String = "unknown",
     val service: String = "zehn-api",
@@ -29,6 +37,8 @@ data class HealthResponse(
     @SerialName("core_tag") val coreTag: String = "",
     @SerialName("default_model") val defaultModel: String = "gemma3:4b",
     @SerialName("voice_enabled") val voiceEnabled: Boolean = false,
+    @SerialName("default_voice_provider") val defaultVoiceProvider: String = "auto",
+    @SerialName("voice_providers") val voiceProviders: List<VoiceProviderCapabilityDto> = emptyList(),
     @SerialName("gemini_env_key_configured") val geminiEnvKeyConfigured: Boolean = false,
     val counts: HealthCounts = HealthCounts(),
 )
@@ -268,6 +278,61 @@ data class IngestRequestDto(
     val timeout: Double = 180.0,
     @SerialName("structured_output") val structuredOutput: Boolean = true,
     val classify: Boolean = false,
+    @SerialName("stt_ms") val sttMs: Double? = null,
+    @SerialName("voice_provider") val voiceProvider: String? = null,
+)
+
+@Serializable
+data class PreviewClassifyRequestDto(
+    val text: String,
+    val mode: String = "llm",
+    val model: String?,
+    @SerialName("base_url") val baseUrl: String = "http://127.0.0.1:11434/v1",
+    @SerialName("api_key") val apiKey: String? = null,
+    val timeout: Double = 180.0,
+    @SerialName("structured_output") val structuredOutput: Boolean = true,
+)
+
+@Serializable
+data class VoiceAttemptDto(
+    val provider: String = "",
+    val status: String = "",
+    @SerialName("stt_ms") val sttMs: Double? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class TranscribeResponse(
+    val transcript: String = "",
+    val language: String? = null,
+    @SerialName("language_probability") val languageProbability: Double? = null,
+    @SerialName("provider_used") val providerUsed: String = "",
+    val model: String = "",
+    @SerialName("stt_ms") val sttMs: Double = 0.0,
+    @SerialName("audio_duration_s") val audioDurationS: Double = 0.0,
+    @SerialName("noise_reduced") val noiseReduced: Boolean = false,
+    @SerialName("fallback_reason") val fallbackReason: String? = null,
+    @SerialName("raw_attempts") val rawAttempts: List<VoiceAttemptDto> = emptyList(),
+    val telemetry: TelemetryEntryDto? = null,
+)
+
+@Serializable
+data class PreviewClassifyResponse(
+    val text: String = "",
+    val isolated: Boolean = true,
+    val stored: Boolean = false,
+    @SerialName("classification_side_branch") val classificationSideBranch: ClassificationSideBranchDto? = null,
+    @SerialName("classification_ms") val classificationMs: Double = 0.0,
+    val telemetry: TelemetryEntryDto? = null,
+)
+
+@Serializable
+data class VoiceIngestResponse(
+    val transcription: TranscribeResponse = TranscribeResponse(),
+    val reality: IngestRealityDto,
+    @SerialName("classification_side_branch") val classificationSideBranch: ClassificationSideBranchDto? = null,
+    val telemetry: TelemetryEntryDto? = null,
+    val snapshot: SnapshotResponse = SnapshotResponse(),
 )
 
 @Serializable
@@ -346,6 +411,8 @@ data class TelemetryEntryDto(
     val mode: String = "llm",
     val model: String = "",
     @SerialName("provider_url") val providerUrl: String = "",
+    @SerialName("voice_provider") val voiceProvider: String? = null,
+    @SerialName("fallback_reason") val fallbackReason: String? = null,
     @SerialName("observation_id") val observationId: Int? = null,
     @SerialName("text_preview") val textPreview: String = "",
     @SerialName("accepted_count") val acceptedCount: Int = 0,
