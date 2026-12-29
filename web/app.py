@@ -20,10 +20,14 @@ Run:
     python -m uvicorn web.app:app --reload --port 8000
 """
 
+from collections import deque
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
+import os
 from pathlib import Path
+import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -55,6 +59,44 @@ app = FastAPI(
 )
 
 DEFAULT_MODEL = "gemma3:4b"
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+# Ephemeral in-memory ring buffer for operational diagnostics & latency profiling.
+# Holds NO Reality state and NEVER stores API keys or authorization headers.
+_PROCESSING_LOGS: deque[dict[str, Any]] = deque(maxlen=200)
+_LOG_SEQ = 0
+
+
+def _sanitize_provider_url(url: str) -> str:
+    try:
+        parts = urlsplit(url.strip())
+        if parts.scheme and parts.hostname:
+            port = f":{parts.port}" if parts.port else ""
+            return f"{parts.scheme}://{parts.hostname}{port}{parts.path}".rstrip("/")
+    except ValueError:
+        pass
+    return url.strip()
+
+
+def _resolve_api_key(req_api_key: str | None, base_url: str) -> str | None:
+    if req_api_key is not None and req_api_key.strip():
+        return req_api_key.strip()
+    host = (urlsplit(base_url.strip()).hostname or "").lower()
+    if "generativelanguage.googleapis.com" in host:
+        env_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("ZEHN_LLM_API_KEY")
+        return env_key.strip() if env_key and env_key.strip() else None
+    if host not in ("127.0.0.1", "localhost", "::1", ""):
+        env_key = os.environ.get("ZEHN_LLM_API_KEY")
+        return env_key.strip() if env_key and env_key.strip() else None
+    return None
+
+
+def _record_log(entry: dict[str, Any]) -> dict[str, Any]:
+    global _LOG_SEQ
+    _LOG_SEQ += 1
+    full = {"id": _LOG_SEQ, **entry}
+    _PROCESSING_LOGS.append(full)
+    return full
 
 
 def _iso(dt: datetime) -> str:
@@ -212,6 +254,10 @@ def api_health() -> dict[str, Any]:
     """Read-only server health and client capability discovery endpoint."""
     db.initialize_database()
     snap = get_reality_snapshot()
+    gemini_env = bool(
+        (os.environ.get("GEMINI_API_KEY") or "").strip()
+        or (os.environ.get("ZEHN_LLM_API_KEY") or "").strip()
+    )
     return {
         "status": "ok",
         "service": "zehn-api",
@@ -219,6 +265,7 @@ def api_health() -> dict[str, Any]:
         "core_tag": "v1.0-thesis",
         "default_model": DEFAULT_MODEL,
         "voice_enabled": False,
+        "gemini_env_key_configured": gemini_env,
         "counts": {
             "observations": len(snap.observations),
             "assertions": len(snap.assertions),
@@ -226,6 +273,22 @@ def api_health() -> dict[str, Any]:
             "relationships": len(snap.relationships),
         },
     }
+
+
+@app.get("/api/logs")
+def api_logs(limit: int = 100) -> dict[str, Any]:
+    """Read-only operational timing and error log ring buffer (ephemeral, no secrets)."""
+    bounded = max(1, min(limit, 200))
+    items = list(_PROCESSING_LOGS)[-bounded:]
+    items.reverse()
+    return {"total": len(_PROCESSING_LOGS), "logs": items}
+
+
+@app.delete("/api/logs")
+def api_clear_logs() -> dict[str, Any]:
+    """Clear the ephemeral in-memory diagnostic log buffer (never touches Reality DB)."""
+    _PROCESSING_LOGS.clear()
+    return {"cleared": True}
 
 
 @app.get("/api/search")
@@ -406,7 +469,11 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
     if not req.text.strip():
         raise HTTPException(status_code=422, detail="Observation text must not be blank")
 
+    t_total_start = time.perf_counter()
     db.initialize_database()
+    sanitized_provider = _sanitize_provider_url(req.base_url)
+    resolved_api_key = _resolve_api_key(req.api_key, req.base_url)
+
     try:
         if req.mode == "replay":
             if req.replay_claims is None:
@@ -424,7 +491,7 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
             runtime = create_runtime(
                 model=req.model,
                 base_url=req.base_url,
-                api_key=req.api_key,
+                api_key=resolved_api_key,
                 timeout=req.timeout,
                 structured_output=req.structured_output,
                 classify=req.classify,
@@ -432,7 +499,10 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    t_ext_start = time.perf_counter()
     run = runtime.ingest(req.text)
+    extraction_ms = round((time.perf_counter() - t_ext_start) * 1000.0, 1)
+
     outcomes_data = [
         {
             "assertion_id": o.assertion.id,
@@ -450,9 +520,12 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
     ]
 
     classification_data: dict[str, Any] | None = None
+    classification_ms: float | None = None
     if run.observation is not None:
+        t_cls_start = time.perf_counter()
         branch = runtime.classify_isolated(run.observation)
         if branch is not None:
+            classification_ms = round((time.perf_counter() - t_cls_start) * 1000.0, 1)
             classification_data = {
                 "status": branch.status,
                 "isolated": True,
@@ -488,10 +561,35 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
                 ],
             }
 
+    snapshot = _snapshot_payload()
+    total_ms = round((time.perf_counter() - t_total_start) * 1000.0, 1)
+    error_str = f"{type(run.error).__name__}: {run.error}" if run.error else None
+    telemetry = _record_log(
+        {
+            "timestamp": _iso(datetime.now(timezone.utc)),
+            "event": "ingest_text",
+            "status": "ok" if run.status == "ok" else "failed",
+            "mode": req.mode,
+            "model": req.model or "replay",
+            "provider_url": sanitized_provider if req.mode == "llm" else "replay",
+            "observation_id": run.observation.id if run.observation else None,
+            "text_preview": req.text.strip()[:80],
+            "accepted_count": len(outcomes_data),
+            "normalization_drops": run.normalization_drops,
+            "validation_drops": run.validation_drops,
+            "provider_attempts": run.provider_attempts,
+            "stt_ms": None,
+            "extraction_ms": extraction_ms,
+            "classification_ms": classification_ms,
+            "total_ms": total_ms,
+            "error": error_str,
+        }
+    )
+
     return {
         "reality": {
             "status": "ok" if run.status == "ok" else "failed",
-            "error": f"{type(run.error).__name__}: {run.error}" if run.error else None,
+            "error": error_str,
             "observation": {
                 "id": run.observation.id,
                 "raw_text": run.observation.raw_text,
@@ -505,7 +603,8 @@ def api_ingest(req: IngestRequest) -> dict[str, Any]:
             "provider_attempts": run.provider_attempts,
         },
         "classification_side_branch": classification_data,
-        "snapshot": _snapshot_payload(),
+        "telemetry": telemetry,
+        "snapshot": snapshot,
     }
 
 

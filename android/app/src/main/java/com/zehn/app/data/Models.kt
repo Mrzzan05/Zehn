@@ -29,6 +29,7 @@ data class HealthResponse(
     @SerialName("core_tag") val coreTag: String = "",
     @SerialName("default_model") val defaultModel: String = "gemma3:4b",
     @SerialName("voice_enabled") val voiceEnabled: Boolean = false,
+    @SerialName("gemini_env_key_configured") val geminiEnvKeyConfigured: Boolean = false,
     val counts: HealthCounts = HealthCounts(),
 )
 
@@ -263,6 +264,7 @@ data class IngestRequestDto(
     val mode: String = "llm",
     val model: String?,
     @SerialName("base_url") val baseUrl: String = "http://127.0.0.1:11434/v1",
+    @SerialName("api_key") val apiKey: String? = null,
     val timeout: Double = 180.0,
     @SerialName("structured_output") val structuredOutput: Boolean = true,
     val classify: Boolean = false,
@@ -336,8 +338,37 @@ data class ClassificationSideBranchDto(
 )
 
 @Serializable
+data class TelemetryEntryDto(
+    val id: Int = 0,
+    val timestamp: String = "",
+    val event: String = "ingest_text",
+    val status: String = "ok",
+    val mode: String = "llm",
+    val model: String = "",
+    @SerialName("provider_url") val providerUrl: String = "",
+    @SerialName("observation_id") val observationId: Int? = null,
+    @SerialName("text_preview") val textPreview: String = "",
+    @SerialName("accepted_count") val acceptedCount: Int = 0,
+    @SerialName("normalization_drops") val normalizationDrops: Int = 0,
+    @SerialName("validation_drops") val validationDrops: Int = 0,
+    @SerialName("provider_attempts") val providerAttempts: Int = 0,
+    @SerialName("stt_ms") val sttMs: Double? = null,
+    @SerialName("extraction_ms") val extractionMs: Double? = null,
+    @SerialName("classification_ms") val classificationMs: Double? = null,
+    @SerialName("total_ms") val totalMs: Double = 0.0,
+    val error: String? = null,
+)
+
+@Serializable
+data class ServerLogsResponse(
+    val total: Int = 0,
+    val logs: List<TelemetryEntryDto> = emptyList(),
+)
+
+@Serializable
 data class IngestResponse(
     val reality: IngestRealityDto,
     @SerialName("classification_side_branch") val classificationSideBranch: ClassificationSideBranchDto? = null,
+    val telemetry: TelemetryEntryDto? = null,
     val snapshot: SnapshotResponse = SnapshotResponse(),
 )

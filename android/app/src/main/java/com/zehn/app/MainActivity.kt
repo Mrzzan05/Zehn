@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -114,6 +115,13 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { vm.openLogs() }) {
+                        Icon(
+                            Icons.Rounded.Terminal,
+                            contentDescription = "Logs",
+                            tint = if (ui.errorLogCount > 0) ZehnColors.AccentCoral else ZehnColors.TextSecondary,
+                        )
+                    }
                     IconButton(onClick = { vm.refreshAll() }) {
                         Icon(
                             Icons.Rounded.Refresh,
@@ -187,6 +195,7 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                         onOpenEntityById = vm::openEntity,
                         onOpenEntityByName = vm::openEntityByName,
                         onOpenSearch = { vm.selectTab(MainTab.SEARCH) },
+                        onOpenLogs = vm::openLogs,
                     )
 
                     MainTab.REALITY -> RealityScreen(
@@ -206,6 +215,8 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                         onSubTabSelected = vm::setTimelineSubTab,
                         onOpenEntityById = vm::openEntity,
                         onOpenEntityByName = vm::openEntityByName,
+                        onClearLogs = vm::clearLogs,
+                        onFormatLogsForClipboard = vm::formatLogsForClipboard,
                     )
 
                     MainTab.SEARCH -> SearchScreen(
@@ -230,6 +241,7 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
     if (ui.showSettings) {
         SettingsDialog(
             current = ui.settings,
+            geminiEnvKeyConfigured = ui.health?.geminiEnvKeyConfigured == true,
             onDismiss = { vm.setSettingsVisible(false) },
             onSave = vm::saveSettings,
             onSeedDemo = vm::seedBilingualDemo,

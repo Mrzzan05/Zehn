@@ -172,3 +172,64 @@ def test_health_and_bilingual_read_only_search():
     assert any(e["name"] == "شرکت آکمه" for e in fa_body["entities"])
     assert any(r["relation_type"] == "works_at" for r in fa_body["relationships"])
     assert len(fa_body["observations"]) >= 1
+
+
+def test_ingest_records_stage_telemetry_and_logs_without_leaking_api_key():
+    client = TestClient(app)
+    client.delete("/api/logs")
+
+    secret = "TEST-SECRET-API-KEY-DO-NOT-LEAK"
+    rel = {
+        "assertion_type": "relationship",
+        "subject_text": "Matin",
+        "subject_type": "Person",
+        "predicate": "studies_at",
+        "object_text": "Sharif University",
+        "object_type": "University",
+    }
+
+    with StubLLMServer() as server:
+        server.add_json(chat_completion(json.dumps({"claims": [rel]})))
+        res = client.post(
+            "/api/ingest",
+            json={
+                "text": "Matin studies at Sharif University",
+                "mode": "llm",
+                "model": "gemini-2.5-flash",
+                "base_url": server.base_url,
+                "api_key": secret,
+            },
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    tel = body["telemetry"]
+    assert tel["status"] == "ok"
+    assert tel["model"] == "gemini-2.5-flash"
+    assert tel["extraction_ms"] >= 0.0
+    assert tel["total_ms"] >= tel["extraction_ms"]
+    assert tel["classification_ms"] is None
+    assert tel["accepted_count"] == 1
+    assert secret not in json.dumps(body)
+
+    logs_res = client.get("/api/logs")
+    assert logs_res.status_code == 200
+    logs_body = logs_res.json()
+    assert logs_body["total"] >= 1
+    assert logs_body["logs"][0]["model"] == "gemini-2.5-flash"
+    assert secret not in json.dumps(logs_body)
+
+    # Blank api_key string is sanitized cleanly to None (never raises ValueError).
+    with StubLLMServer() as server:
+        server.add_json(chat_completion(json.dumps({"claims": [rel]})))
+        res_blank = client.post(
+            "/api/ingest",
+            json={
+                "text": "Matin studies at Sharif University",
+                "mode": "llm",
+                "model": "gemma3:4b",
+                "base_url": server.base_url,
+                "api_key": "   ",
+            },
+        )
+    assert res_blank.status_code == 200

@@ -14,22 +14,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.zehn.app.data.AuditRecordDto
 import com.zehn.app.data.FragmentationClusterDto
+import com.zehn.app.data.TelemetryEntryDto
 import com.zehn.app.data.TimelineEntryDto
+import com.zehn.app.ui.DiagnosticLogEntry
 import com.zehn.app.ui.TimelineSubTab
 import com.zehn.app.ui.ZehnUiState
 import com.zehn.app.ui.components.StatusPill
 import com.zehn.app.ui.components.formatCompactTimestamp
+import com.zehn.app.ui.components.formatDurationMs
 import com.zehn.app.ui.components.formatTripleChip
 import com.zehn.app.ui.theme.ZehnColors
 
@@ -39,6 +46,8 @@ fun TimelineAuditScreen(
     onSubTabSelected: (TimelineSubTab) -> Unit,
     onOpenEntityById: (Int) -> Unit,
     onOpenEntityByName: (String, String?) -> Unit,
+    onClearLogs: () -> Unit,
+    onFormatLogsForClipboard: () -> String,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -50,23 +59,30 @@ fun TimelineAuditScreen(
                 SegmentedButton(
                     selected = ui.timelineSubTab == TimelineSubTab.OBSERVATIONS,
                     onClick = { onSubTabSelected(TimelineSubTab.OBSERVATIONS) },
-                    shape = SegmentedButtonDefaults.itemShape(0, 3),
+                    shape = SegmentedButtonDefaults.itemShape(0, 4),
                 ) {
-                    Text("Timeline (${ui.snapshot.counts.observations})")
+                    Text("Feed (${ui.snapshot.counts.observations})")
                 }
                 SegmentedButton(
                     selected = ui.timelineSubTab == TimelineSubTab.AUDIT,
                     onClick = { onSubTabSelected(TimelineSubTab.AUDIT) },
-                    shape = SegmentedButtonDefaults.itemShape(1, 3),
+                    shape = SegmentedButtonDefaults.itemShape(1, 4),
                 ) {
                     Text("Audit (${ui.snapshot.counts.auditDrops})")
                 }
                 SegmentedButton(
                     selected = ui.timelineSubTab == TimelineSubTab.FRAGMENTATION,
                     onClick = { onSubTabSelected(TimelineSubTab.FRAGMENTATION) },
-                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                    shape = SegmentedButtonDefaults.itemShape(2, 4),
                 ) {
                     Text("Frag (${ui.snapshot.counts.fragmentationClusters})")
+                }
+                SegmentedButton(
+                    selected = ui.timelineSubTab == TimelineSubTab.LOGS,
+                    onClick = { onSubTabSelected(TimelineSubTab.LOGS) },
+                    shape = SegmentedButtonDefaults.itemShape(3, 4),
+                ) {
+                    Text("Logs (${ui.clientLogs.size})")
                 }
             }
         }
@@ -82,6 +98,13 @@ fun TimelineAuditScreen(
             TimelineSubTab.FRAGMENTATION -> FragmentationList(
                 clusters = ui.snapshot.fragmentation,
                 onOpenEntityById = onOpenEntityById,
+            )
+
+            TimelineSubTab.LOGS -> DiagnosticLogsView(
+                clientLogs = ui.clientLogs,
+                serverLogs = ui.serverLogs,
+                onClearLogs = onClearLogs,
+                onFormatLogsForClipboard = onFormatLogsForClipboard,
             )
         }
     }
@@ -271,6 +294,196 @@ private fun FragmentationList(
                                     onClick = { onOpenEntityById(id) },
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiagnosticLogsView(
+    clientLogs: List<DiagnosticLogEntry>,
+    serverLogs: List<TelemetryEntryDto>,
+    onClearLogs: () -> Unit,
+    onFormatLogsForClipboard: () -> String,
+) {
+    val clipboard = LocalClipboardManager.current
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Processing & Timing Logs",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        clipboard.setText(AnnotatedString(onFormatLogsForClipboard()))
+                    }) {
+                        Text("Copy")
+                    }
+                    OutlinedButton(onClick = onClearLogs) {
+                        Text("Clear")
+                    }
+                }
+            }
+        }
+
+        if (clientLogs.isEmpty() && serverLogs.isEmpty()) {
+            item {
+                EmptyBox("No timing or error logs yet. Send an observation to see stage latency breakdown.")
+            }
+        }
+
+        items(clientLogs, key = { it.id }) { log ->
+            val rtt = log.clientRttMs ?: log.serverTotalMs
+            val statusColor = when {
+                log.status != "ok" -> ZehnColors.AccentCoral
+                rtt != null && rtt >= 10_000.0 -> ZehnColors.AccentAmber
+                else -> ZehnColors.AccentEmerald
+            }
+            val statusText = when {
+                log.status != "ok" -> "ERROR"
+                rtt != null && rtt >= 10_000.0 -> "SLOW"
+                else -> "OK"
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = ZehnColors.Surface,
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StatusPill(text = "$statusText · ${log.event}", color = statusColor)
+                            log.observationId?.let {
+                                StatusPill(text = "Obs #$it", color = ZehnColors.AccentSky)
+                            }
+                        }
+                        Text(
+                            text = formatCompactTimestamp(log.timestampIso),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZehnColors.TextMuted,
+                        )
+                    }
+                    if (log.detail.isNotBlank()) {
+                        Text(
+                            text = log.detail,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ZehnColors.TextPrimary,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        log.clientRttMs?.let {
+                            StatusPill("RTT ${formatDurationMs(it)}", ZehnColors.AccentSky)
+                        }
+                        log.serverTotalMs?.let {
+                            StatusPill("Srv ${formatDurationMs(it)}", ZehnColors.AccentViolet)
+                        }
+                        log.sttMs?.let {
+                            StatusPill("STT ${formatDurationMs(it)}", ZehnColors.AccentEmerald)
+                        }
+                        log.extractionMs?.let {
+                            StatusPill("Ext ${formatDurationMs(it)}", ZehnColors.AccentEmerald)
+                        }
+                        log.classificationMs?.let {
+                            StatusPill("Cls ${formatDurationMs(it)}", ZehnColors.AccentAmber)
+                        }
+                        log.providerAttempts?.takeIf { it > 0 }?.let {
+                            StatusPill("tries=$it", ZehnColors.TextSecondary)
+                        }
+                        log.dropsCount?.takeIf { it > 0 }?.let {
+                            StatusPill("drops=$it", ZehnColors.AccentAmber)
+                        }
+                    }
+                    Text(
+                        text = "${log.model} · ${log.providerUrl}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = ZehnColors.TextMuted,
+                    )
+                    if (!log.error.isNullOrBlank()) {
+                        Text(
+                            text = log.error,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = ZehnColors.AccentCoral,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (serverLogs.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Server Ring Buffer (${serverLogs.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ZehnColors.TextSecondary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(serverLogs, key = { "srv-${it.id}" }) { srv ->
+                val color = if (srv.status == "ok") ZehnColors.AccentEmerald else ZehnColors.AccentCoral
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZehnColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, ZehnColors.Border),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "#${srv.id} · ${srv.model} · ${formatDurationMs(srv.totalMs)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = color,
+                            )
+                            Text(
+                                text = formatCompactTimestamp(srv.timestamp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZehnColors.TextMuted,
+                            )
+                        }
+                        Text(
+                            text = "ext=${formatDurationMs(srv.extractionMs)} · cls=${formatDurationMs(srv.classificationMs)} · accepted=${srv.acceptedCount} · tries=${srv.providerAttempts}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = ZehnColors.TextSecondary,
+                        )
+                        if (!srv.error.isNullOrBlank()) {
+                            Text(
+                                text = srv.error,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = ZehnColors.AccentCoral,
+                            )
                         }
                     }
                 }

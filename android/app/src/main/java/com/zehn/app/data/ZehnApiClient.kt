@@ -61,6 +61,19 @@ class ZehnApiClient(
         return postJson("${normalizeServerUrl(serverUrl)}/api/demo/seed?reset=$reset", "{}")
     }
 
+    suspend fun getLogs(serverUrl: String, limit: Int = 100): ServerLogsResponse =
+        get("${normalizeServerUrl(serverUrl)}/api/logs?limit=$limit")
+
+    suspend fun clearLogs(serverUrl: String) = withContext(Dispatchers.IO) {
+        val url = "${normalizeServerUrl(serverUrl)}/api/logs"
+        val request = Request.Builder().url(url).delete().build()
+        try {
+            httpClient.newCall(request).execute().use { /* ignore body */ }
+        } catch (_: IOException) {
+            // Best-effort clear when online.
+        }
+    }
+
     private suspend inline fun <reified T> get(url: String): T = withContext(Dispatchers.IO) {
         val request = try {
             Request.Builder().url(url).get().build()

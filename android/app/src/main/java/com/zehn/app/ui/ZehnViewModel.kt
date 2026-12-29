@@ -12,10 +12,12 @@ import com.zehn.app.data.IngestResponse
 import com.zehn.app.data.SearchResponse
 import com.zehn.app.data.SettingsStore
 import com.zehn.app.data.SnapshotResponse
+import com.zehn.app.data.TelemetryEntryDto
 import com.zehn.app.data.TraceResponse
 import com.zehn.app.data.ZehnApiClient
 import com.zehn.app.data.localSearchSnapshot
 import com.zehn.app.data.normalizeServerUrl
+import java.time.Instant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,9 +34,30 @@ enum class MainTab(val title: String) {
 }
 
 enum class RealitySubTab { DIRECTORY, GRAPH }
-enum class TimelineSubTab { OBSERVATIONS, AUDIT, FRAGMENTATION }
+enum class TimelineSubTab { OBSERVATIONS, AUDIT, FRAGMENTATION, LOGS }
 
 enum class ConnectionState { CONNECTING, CONNECTED, OFFLINE }
+
+data class DiagnosticLogEntry(
+    val id: String,
+    val timestampIso: String,
+    val source: String, // "client+server" | "client" | "server"
+    val event: String,
+    val status: String, // "ok" | "failed"
+    val model: String = "",
+    val providerUrl: String = "",
+    val observationId: Int? = null,
+    val detail: String = "",
+    val clientRttMs: Double? = null,
+    val serverTotalMs: Double? = null,
+    val sttMs: Double? = null,
+    val extractionMs: Double? = null,
+    val classificationMs: Double? = null,
+    val acceptedCount: Int? = null,
+    val dropsCount: Int? = null,
+    val providerAttempts: Int? = null,
+    val error: String? = null,
+)
 
 data class ZehnUiState(
     val settings: ClientSettings = ClientSettings(),
@@ -47,8 +70,12 @@ data class ZehnUiState(
     val isIngesting: Boolean = false,
     val draftText: String = "",
     val lastIngest: IngestResponse? = null,
+    val lastIngestClientRttMs: Double? = null,
     val bannerError: String? = null,
     val voiceStatusMessage: String? = null,
+
+    val clientLogs: List<DiagnosticLogEntry> = emptyList(),
+    val serverLogs: List<TelemetryEntryDto> = emptyList(),
 
     val activeTab: MainTab = MainTab.HOME,
     val realitySubTab: RealitySubTab = RealitySubTab.DIRECTORY,
@@ -69,6 +96,7 @@ data class ZehnUiState(
     val showSettings: Boolean = false,
 ) {
     val currentEntityId: Int? get() = entityBackStack.lastOrNull()
+    val errorLogCount: Int get() = clientLogs.count { it.status == "failed" }
 }
 
 class ZehnViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,18 +107,28 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     val ui: StateFlow<ZehnUiState> = _ui.asStateFlow()
 
     private var searchJob: Job? = null
+    private var localLogSeq = 0
 
     init {
         refreshAll()
     }
 
+    private fun appendClientLog(entry: DiagnosticLogEntry) {
+        _ui.update { state ->
+            state.copy(clientLogs = (listOf(entry) + state.clientLogs).take(150))
+        }
+    }
+
     fun refreshAll() {
         val url = _ui.value.settings.serverUrl
         viewModelScope.launch {
+            val t0 = System.nanoTime()
             _ui.update { it.copy(isRefreshing = true, bannerError = null) }
             try {
                 val health = api.getHealth(url)
                 val snapshot = api.getSnapshot(url)
+                val logsRes = runCatching { api.getLogs(url) }.getOrNull()
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
                 _ui.update { state ->
                     val currentId = state.currentEntityId
                     val refreshedProfile = currentId?.let { id ->
@@ -101,11 +139,26 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                         health = health,
                         connectionMessage = "Connected · ${health.coreTag}",
                         snapshot = snapshot,
+                        serverLogs = logsRes?.logs ?: state.serverLogs,
                         activeProfile = refreshedProfile ?: state.activeProfile,
                         isRefreshing = false,
                     )
                 }
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = Instant.now().toString(),
+                        source = "client",
+                        event = "sync_snapshot",
+                        status = "ok",
+                        model = _ui.value.settings.model,
+                        providerUrl = url,
+                        detail = "obs=${snapshot.counts.observations}, entities=${snapshot.counts.entities}",
+                        clientRttMs = rttMs,
+                    ),
+                )
             } catch (e: Exception) {
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
                 _ui.update {
                     it.copy(
                         connectionState = ConnectionState.OFFLINE,
@@ -113,6 +166,19 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                         isRefreshing = false,
                     )
                 }
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = Instant.now().toString(),
+                        source = "client",
+                        event = "sync_snapshot",
+                        status = "failed",
+                        model = _ui.value.settings.model,
+                        providerUrl = url,
+                        clientRttMs = rttMs,
+                        error = e.message ?: "Offline",
+                    ),
+                )
             }
         }
     }
@@ -126,6 +192,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty() || _ui.value.isIngesting) return
         val cfg = _ui.value.settings
         viewModelScope.launch {
+            val t0 = System.nanoTime()
             _ui.update { it.copy(isIngesting = true, bannerError = null, voiceStatusMessage = null) }
             try {
                 val response = api.ingest(
@@ -135,27 +202,116 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                         mode = "llm",
                         model = cfg.model,
                         baseUrl = cfg.llmBaseUrl,
+                        apiKey = cfg.apiKey.trim().ifEmpty { null },
                         classify = cfg.classifyEnabled,
                     ),
                 )
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+                val tel = response.telemetry
+                val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
                 _ui.update {
                     it.copy(
                         isIngesting = false,
                         draftText = "",
                         lastIngest = response,
+                        lastIngestClientRttMs = rttMs,
                         snapshot = response.snapshot,
+                        serverLogs = logsRes?.logs ?: it.serverLogs,
                         connectionState = ConnectionState.CONNECTED,
                     )
                 }
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = tel?.timestamp?.ifBlank { Instant.now().toString() }
+                            ?: Instant.now().toString(),
+                        source = "client+server",
+                        event = tel?.event ?: "ingest_text",
+                        status = response.reality.status,
+                        model = tel?.model?.ifBlank { cfg.model } ?: cfg.model,
+                        providerUrl = tel?.providerUrl?.ifBlank { cfg.llmBaseUrl } ?: cfg.llmBaseUrl,
+                        observationId = response.reality.observation?.id,
+                        detail = text.take(80),
+                        clientRttMs = rttMs,
+                        serverTotalMs = tel?.totalMs,
+                        sttMs = tel?.sttMs,
+                        extractionMs = tel?.extractionMs,
+                        classificationMs = tel?.classificationMs,
+                        acceptedCount = response.reality.outcomes.size,
+                        dropsCount = response.reality.normalizationDrops + response.reality.validationDrops,
+                        providerAttempts = response.reality.providerAttempts,
+                        error = response.reality.error,
+                    ),
+                )
             } catch (e: Exception) {
+                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
                 _ui.update {
                     it.copy(
                         isIngesting = false,
                         bannerError = e.message ?: "Failed to submit observation",
                     )
                 }
+                appendClientLog(
+                    DiagnosticLogEntry(
+                        id = "c-${++localLogSeq}",
+                        timestampIso = Instant.now().toString(),
+                        source = "client",
+                        event = "ingest_text",
+                        status = "failed",
+                        model = cfg.model,
+                        providerUrl = cfg.llmBaseUrl,
+                        detail = text.take(80),
+                        clientRttMs = rttMs,
+                        error = e.message ?: "Failed to submit observation",
+                    ),
+                )
             }
         }
+    }
+
+    fun openLogs() {
+        _ui.update {
+            it.copy(
+                activeTab = MainTab.TIMELINE,
+                timelineSubTab = TimelineSubTab.LOGS,
+                entityBackStack = emptyList(),
+                activeProfile = null,
+            )
+        }
+        val url = _ui.value.settings.serverUrl
+        viewModelScope.launch {
+            runCatching { api.getLogs(url) }.getOrNull()?.let { res ->
+                _ui.update { it.copy(serverLogs = res.logs) }
+            }
+        }
+    }
+
+    fun clearLogs() {
+        val url = _ui.value.settings.serverUrl
+        _ui.update { it.copy(clientLogs = emptyList(), serverLogs = emptyList()) }
+        viewModelScope.launch { api.clearLogs(url) }
+    }
+
+    fun formatLogsForClipboard(): String {
+        val state = _ui.value
+        val sb = StringBuilder()
+        sb.appendLine("=== Zehn Diagnostic Logs ===")
+        sb.appendLine("Server: ${state.settings.serverUrl}")
+        sb.appendLine("Model: ${state.settings.model} @ ${state.settings.llmBaseUrl}")
+        sb.appendLine()
+        state.clientLogs.forEach { log ->
+            sb.append("[${log.timestampIso}] ${log.event} (${log.status}) ")
+            sb.append("model=${log.model} ")
+            log.clientRttMs?.let { sb.append("rtt=${"%.0f".format(it)}ms ") }
+            log.serverTotalMs?.let { sb.append("srv=${"%.0f".format(it)}ms ") }
+            log.sttMs?.let { sb.append("stt=${"%.0f".format(it)}ms ") }
+            log.extractionMs?.let { sb.append("ext=${"%.0f".format(it)}ms ") }
+            log.classificationMs?.let { sb.append("cls=${"%.0f".format(it)}ms ") }
+            log.observationId?.let { sb.append("obs=#$it ") }
+            log.error?.let { sb.append("ERR=$it") }
+            sb.appendLine()
+        }
+        return sb.toString()
     }
 
     fun onRecordTapped() {

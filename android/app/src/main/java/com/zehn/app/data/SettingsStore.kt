@@ -6,12 +6,16 @@ data class ClientSettings(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val model: String = DEFAULT_MODEL,
     val llmBaseUrl: String = DEFAULT_LLM_BASE_URL,
+    val apiKey: String = "",
     val classifyEnabled: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
         const val DEFAULT_MODEL = "gemma3:4b"
         const val DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1"
+        const val GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+        const val GEMINI_FLASH_MODEL = "gemini-2.5-flash"
+        const val GEMINI_FLASH_LITE_MODEL = "gemini-2.5-flash-lite"
     }
 }
 
@@ -25,6 +29,7 @@ class SettingsStore(context: Context) {
             ?: ClientSettings.DEFAULT_MODEL,
         llmBaseUrl = prefs.getString("llm_base_url", ClientSettings.DEFAULT_LLM_BASE_URL)
             ?: ClientSettings.DEFAULT_LLM_BASE_URL,
+        apiKey = prefs.getString("api_key", "") ?: "",
         classifyEnabled = prefs.getBoolean("classify_enabled", false),
     )
 
@@ -36,6 +41,7 @@ class SettingsStore(context: Context) {
                 "llm_base_url",
                 settings.llmBaseUrl.trim().ifEmpty { ClientSettings.DEFAULT_LLM_BASE_URL },
             )
+            .putString("api_key", settings.apiKey.trim())
             .putBoolean("classify_enabled", settings.classifyEnabled)
             .apply()
     }

@@ -4,6 +4,7 @@ import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.HealthResponse
 import com.zehn.app.data.IngestRequestDto
 import com.zehn.app.data.IngestResponse
+import com.zehn.app.data.ServerLogsResponse
 import com.zehn.app.data.SnapshotResponse
 import com.zehn.app.data.TraceResponse
 import com.zehn.app.data.displayString
@@ -232,5 +233,40 @@ class ModelsAndCategoryTest {
         assertTrue(encoded.contains("\"mode\":\"llm\""))
         assertTrue(encoded.contains("\"base_url\":\"http://127.0.0.1:11434/v1\""))
         assertTrue(encoded.contains("\"classify\":false"))
+    }
+
+    @Test
+    fun deserializesTelemetryAndServerLogsResponse() {
+        val raw = """
+            {
+              "total": 1,
+              "logs": [
+                {
+                  "id": 7,
+                  "timestamp": "2026-12-29T10:00:00+00:00",
+                  "event": "ingest_text",
+                  "status": "ok",
+                  "mode": "llm",
+                  "model": "gemini-2.5-flash",
+                  "provider_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                  "observation_id": 15,
+                  "text_preview": "Matin studies at Sharif",
+                  "accepted_count": 1,
+                  "normalization_drops": 0,
+                  "validation_drops": 0,
+                  "provider_attempts": 1,
+                  "stt_ms": null,
+                  "extraction_ms": 842.5,
+                  "classification_ms": null,
+                  "total_ms": 861.2,
+                  "error": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = json.decodeFromString<ServerLogsResponse>(raw)
+        assertEquals(1, parsed.total)
+        assertEquals("gemini-2.5-flash", parsed.logs.first().model)
+        assertEquals(842.5, parsed.logs.first().extractionMs!!, 0.01)
     }
 }

@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +56,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -101,6 +105,18 @@ fun formatCompactTimestamp(iso: String): String {
  */
 fun formatTripleChip(subject: String, predicate: String, obj: String): String =
     "\u2068$subject\u2069 · \u2066$predicate\u2069 · \u2068$obj\u2069"
+
+fun formatDurationMs(ms: Double?): String {
+    if (ms == null) return "—"
+    return when {
+        ms < 1000.0 -> "${ms.toInt()}ms"
+        ms < 60_000.0 -> "${"%.2f".format(ms / 1000.0)}s"
+        else -> {
+            val totalSec = (ms / 1000.0).toInt()
+            "${totalSec / 60}m ${totalSec % 60}s"
+        }
+    }
+}
 
 @Composable
 fun StatusPill(
@@ -301,6 +317,7 @@ private fun TraceStepCard(
 @Composable
 fun SettingsDialog(
     current: ClientSettings,
+    geminiEnvKeyConfigured: Boolean,
     onDismiss: () -> Unit,
     onSave: (ClientSettings) -> Unit,
     onSeedDemo: () -> Unit,
@@ -308,7 +325,12 @@ fun SettingsDialog(
     var serverUrl by remember(current) { mutableStateOf(current.serverUrl) }
     var model by remember(current) { mutableStateOf(current.model) }
     var llmBaseUrl by remember(current) { mutableStateOf(current.llmBaseUrl) }
+    var apiKey by remember(current) { mutableStateOf(current.apiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
     var classifyEnabled by remember(current) { mutableStateOf(current.classifyEnabled) }
+
+    val isRemoteLlm = llmBaseUrl.contains("googleapis.com", ignoreCase = true) ||
+        (!llmBaseUrl.contains("127.0.0.1") && !llmBaseUrl.contains("localhost"))
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -335,7 +357,7 @@ fun SettingsDialog(
                 }
 
                 Text(
-                    text = "Zehn Server URL (USB adb reverse or LAN IP)",
+                    text = "Zehn Server URL (USB adb reverse, Wi-Fi LAN, or Remote Server)",
                     style = MaterialTheme.typography.labelMedium,
                     color = ZehnColors.TextSecondary,
                 )
@@ -355,7 +377,60 @@ fun SettingsDialog(
                 }
 
                 Text(
-                    text = "Local Ollama Model",
+                    text = "LLM Provider Presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ZehnColors.TextSecondary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = model.trim() == "gemma3:4b" && llmBaseUrl.contains("11434"),
+                        onClick = {
+                            model = "gemma3:4b"
+                            llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
+                        },
+                        label = { Text("Ollama · gemma3:4b") },
+                    )
+                    FilterChip(
+                        selected = model.trim() == "qwen-local:latest" && llmBaseUrl.contains("11434"),
+                        onClick = {
+                            model = "qwen-local:latest"
+                            llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
+                        },
+                        label = { Text("Ollama · qwen-local") },
+                    )
+                    FilterChip(
+                        selected = model.trim() == "qwen3:4b" && llmBaseUrl.contains("11434"),
+                        onClick = {
+                            model = "qwen3:4b"
+                            llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
+                        },
+                        label = { Text("Ollama · qwen3:4b") },
+                    )
+                    FilterChip(
+                        selected = model.trim() == ClientSettings.GEMINI_FLASH_MODEL &&
+                            llmBaseUrl.contains("googleapis.com"),
+                        onClick = {
+                            model = ClientSettings.GEMINI_FLASH_MODEL
+                            llmBaseUrl = ClientSettings.GEMINI_OPENAI_BASE_URL
+                        },
+                        label = { Text("Gemini · 2.5 Flash") },
+                    )
+                    FilterChip(
+                        selected = model.trim() == ClientSettings.GEMINI_FLASH_LITE_MODEL &&
+                            llmBaseUrl.contains("googleapis.com"),
+                        onClick = {
+                            model = ClientSettings.GEMINI_FLASH_LITE_MODEL
+                            llmBaseUrl = ClientSettings.GEMINI_OPENAI_BASE_URL
+                        },
+                        label = { Text("Gemini · 2.5 Flash-Lite") },
+                    )
+                }
+
+                Text(
+                    text = "Model Name",
                     style = MaterialTheme.typography.labelMedium,
                     color = ZehnColors.TextSecondary,
                 )
@@ -365,18 +440,9 @@ fun SettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("gemma3:4b", "qwen-local:latest", "qwen3:4b").forEach { preset ->
-                        FilterChip(
-                            selected = model.trim() == preset,
-                            onClick = { model = preset },
-                            label = { Text(preset) },
-                        )
-                    }
-                }
 
                 Text(
-                    text = "LLM Base URL (on laptop)",
+                    text = "LLM OpenAI-Compatible Base URL",
                     style = MaterialTheme.typography.labelMedium,
                     color = ZehnColors.TextSecondary,
                 )
@@ -386,6 +452,55 @@ fun SettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (isRemoteLlm || apiKey.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "API Key (optional if set on server)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ZehnColors.TextSecondary,
+                        )
+                        if (geminiEnvKeyConfigured) {
+                            StatusPill(text = "Server Env Ready", color = ZehnColors.AccentEmerald)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = if (showApiKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                                Icon(
+                                    imageVector = if (showApiKey) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = "Toggle key visibility",
+                                )
+                            }
+                        },
+                        placeholder = {
+                            Text(
+                                if (geminiEnvKeyConfigured) {
+                                    "Leave blank to use server GEMINI_API_KEY"
+                                } else {
+                                    "Paste Gemini API key (stored locally only)"
+                                },
+                            )
+                        },
+                    )
+                }
 
                 HorizontalDivider(color = ZehnColors.Border)
 
@@ -431,6 +546,7 @@ fun SettingsDialog(
                                     serverUrl = serverUrl,
                                     model = model,
                                     llmBaseUrl = llmBaseUrl,
+                                    apiKey = apiKey,
                                     classifyEnabled = classifyEnabled,
                                 ),
                             )

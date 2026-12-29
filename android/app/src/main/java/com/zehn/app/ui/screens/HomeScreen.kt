@@ -54,6 +54,7 @@ import com.zehn.app.ui.components.StatusPill
 import com.zehn.app.ui.components.categoryColor
 import com.zehn.app.ui.components.categoryIcon
 import com.zehn.app.ui.components.formatCompactTimestamp
+import com.zehn.app.ui.components.formatDurationMs
 import com.zehn.app.ui.components.formatTripleChip
 import com.zehn.app.ui.theme.ZehnColors
 
@@ -70,6 +71,7 @@ fun HomeScreen(
     onOpenEntityById: (Int) -> Unit,
     onOpenEntityByName: (String, String?) -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenLogs: () -> Unit,
 ) {
     val recentEntries = ui.snapshot.timeline.asReversed().take(6)
     val countsByCategory = ui.snapshot.profiles.groupingBy {
@@ -220,8 +222,10 @@ fun HomeScreen(
             item {
                 LastIngestCard(
                     ingest = ui.lastIngest,
+                    clientRttMs = ui.lastIngestClientRttMs,
                     onDismiss = onDismissLastIngest,
                     onOpenEntityById = onOpenEntityById,
+                    onOpenLogs = onOpenLogs,
                 )
             }
         }
@@ -537,11 +541,20 @@ private fun RecentObservationCard(
 @Composable
 private fun LastIngestCard(
     ingest: IngestResponse,
+    clientRttMs: Double?,
     onDismiss: () -> Unit,
     onOpenEntityById: (Int) -> Unit,
+    onOpenLogs: () -> Unit,
 ) {
     val ok = ingest.reality.status == "ok"
     val borderColor = if (ok) ZehnColors.AccentEmerald else ZehnColors.AccentCoral
+    val totalMs = clientRttMs ?: ingest.telemetry?.totalMs
+    val latencyColor = when {
+        totalMs == null -> ZehnColors.TextSecondary
+        totalMs < 3_500.0 -> ZehnColors.AccentEmerald
+        totalMs < 12_000.0 -> ZehnColors.AccentAmber
+        else -> ZehnColors.AccentCoral
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -572,6 +585,13 @@ private fun LastIngestCard(
                             color = ZehnColors.TextSecondary,
                         )
                     }
+                    if (totalMs != null) {
+                        StatusPill(
+                            text = formatDurationMs(totalMs),
+                            color = latencyColor,
+                            onClick = onOpenLogs,
+                        )
+                    }
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(
@@ -591,8 +611,14 @@ private fun LastIngestCard(
                 )
             }
 
+            val stageSummary = buildString {
+                append("accepted=${ingest.reality.outcomes.size}")
+                append(" · drops=${ingest.reality.normalizationDrops + ingest.reality.validationDrops}")
+                ingest.telemetry?.extractionMs?.let { append(" · extract ${formatDurationMs(it)}") }
+                ingest.telemetry?.classificationMs?.let { append(" · classify ${formatDurationMs(it)}") }
+            }
             Text(
-                text = "accepted=${ingest.reality.outcomes.size} · norm_drops=${ingest.reality.normalizationDrops} · val_drops=${ingest.reality.validationDrops}",
+                text = stageSummary,
                 style = MaterialTheme.typography.bodySmall,
                 color = ZehnColors.TextSecondary,
             )
