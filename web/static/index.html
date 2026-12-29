@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zehn — Personal Reality Explorer</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-alt: #162033;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      background: var(--panel-alt);
+    }
+    header h1 { margin: 0; font-size: 1.25rem; letter-spacing: 0.02em; }
+    .tagline { color: var(--muted); font-size: 0.85rem; }
+    .stats { display: flex; gap: 10px; flex-wrap: wrap; }
+    .stat-pill {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.82rem;
+    }
+    .stat-pill b { color: var(--accent); margin-left: 4px; }
+    .stat-pill.audit b { color: var(--amber); }
+    main {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 18px 24px 40px;
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .full-span { grid-column: 1 / -1; }
+    .ingest-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], select, textarea {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.92rem;
+    }
+    #sentence { flex: 1; min-width: 260px; }
+    button {
+      background: var(--accent);
+      color: #0b1120;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 15px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.88rem;
+    }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button:hover { opacity: 0.9; }
+    .controls-sub {
+      margin-top: 10px;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+    }
+    .badge.ok { background: rgba(52,211,153,0.16); color: var(--green); }
+    .badge.warn { background: rgba(251,191,36,0.16); color: var(--amber); }
+    .badge.err { background: rgba(248,113,113,0.16); color: var(--red); }
+    .badge.iso { background: rgba(192,132,252,0.18); color: var(--purple); }
+    #graph-svg {
+      width: 100%;
+      height: 390px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+    .tab-btn {
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    .tab-btn.active { color: var(--text); border-color: var(--accent); background: rgba(56,189,248,0.12); }
+    .list-item {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      font-size: 0.86rem;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; }
+    .muted { color: var(--muted); }
+    .bidi { unicode-bidi: plaintext; }
+    pre {
+      background: var(--bg);
+      padding: 10px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.78rem;
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Zehn — Personal Reality Explorer <span class="badge warn" style="vertical-align:middle;margin-left:6px">Optional Demo UI</span></h1>
+      <div class="tagline">Not part of the Reality Engine &middot; AI proposes &middot; Semantic Firewall protects &middot; Reality Engine owns truth &middot; Audit persists separately</div>
+    </div>
+    <div class="stats" id="stats-bar"></div>
+  </header>
+
+  <main>
+    <section class="card full-span">
+      <h2>
+        <span>Ingest Observation (English / فارسی)</span>
+        <button class="secondary" onclick="seedDemo()">Load Bilingual Demo Showcase</button>
+      </h2>
+      <div class="ingest-row">
+        <input id="sentence" type="text" dir="auto" placeholder="e.g. Sara works at Acme  |  سارا در شرکت آکمه کار می‌کند" />
+        <select id="mode" onchange="toggleMode()">
+          <option value="llm">Local / OpenAI-Compatible LLM</option>
+          <option value="replay">Offline Replay (JSON)</option>
+        </select>
+        <button onclick="runIngest()">Run Pipeline</button>
+      </div>
+      <div class="controls-sub" id="llm-controls">
+        <label>Model: <input id="model" type="text" value="gemma3:4b" style="width:160px" /></label>
+        <label>Base URL: <input id="base-url" type="text" value="http://127.0.0.1:11434/v1" style="width:230px" /></label>
+        <label><input id="classify" type="checkbox" checked /> Run isolated Classification side branch (--classify)</label>
+      </div>
+      <div class="controls-sub" id="replay-controls" style="display:none">
+        <label style="flex:1">Replay Claims JSON:
+          <input id="replay-json" type="text" style="width:100%" value='[{"assertion_type":"relationship","subject_text":"Sara","subject_type":"Person","predicate":"works_at","object_text":"Acme","object_type":"Company"}]' />
+        </label>
+      </div>
+      <div id="last-run" style="margin-top:12px"></div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Reality Graph Projection</span>
+        <span class="muted" style="font-size:0.78rem">Click any node for profile &amp; attribute provenance, or any edge for trace</span>
+      </h2>
+      <svg id="graph-svg" viewBox="0 0 760 390"></svg>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span id="inspector-title">Inspector</span>
+        <span class="badge ok">READ-ONLY PROJECTION</span>
+      </h2>
+      <div id="inspector-body" class="muted">Select an entity node or relationship edge in the Reality Graph, or load the bilingual demo showcase.</div>
+    </section>
+
+    <section class="card full-span">
+      <div class="tabs">
+        <button class="tab-btn active" onclick="showTab('timeline', this)">Timeline Projection</button>
+        <button class="tab-btn" onclick="showTab('audit', this)">Persistent Audit Store (audit.db)</button>
+        <button class="tab-btn" onclick="showTab('fragmentation', this)">Entity Fragmentation Diagnostics</button>
+      </div>
+      <div id="tab-content"></div>
+    </section>
+  </main>
+
+  <script>
+    let currentSnapshot = null;
+    let activeTab = "timeline";
+
+    const TYPE_COLORS = {
+      Person: "#38bdf8",
+      Company: "#34d399",
+      Organization: "#34d399",
+      University: "#c084fc",
+      Place: "#fbbf24",
+    };
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+    }
+
+    function toggleMode() {
+      const m = document.getElementById("mode").value;
+      document.getElementById("llm-controls").style.display = m === "llm" ? "flex" : "none";
+      document.getElementById("replay-controls").style.display = m === "replay" ? "flex" : "none";
+    }
+
+    async function loadSnapshot() {
+      const res = await fetch("/api/snapshot");
+      currentSnapshot = await res.json();
+      renderAll();
+    }
+
+    async function seedDemo() {
+      const res = await fetch("/api/demo/seed?reset=true", { method: "POST" });
+      currentSnapshot = await res.json();
+      document.getElementById("last-run").innerHTML = '<span class="badge ok">Loaded bilingual demo showcase (4 Observations, attribute evolution + 3 firewall drops in audit.db)</span>';
+      renderAll();
+    }
+
+    async function runIngest() {
+      const text = document.getElementById("sentence").value.trim();
+      if (!text) return;
+      const mode = document.getElementById("mode").value;
+      const payload = {
+        text,
+        mode,
+        model: document.getElementById("model").value.trim(),
+        base_url: document.getElementById("base-url").value.trim(),
+        classify: document.getElementById("classify").checked,
+      };
+      if (mode === "replay") {
+        try { payload.replay_claims = JSON.parse(document.getElementById("replay-json").value); }
+        catch (e) { alert("Invalid replay JSON: " + e.message); return; }
+      }
+      document.getElementById("last-run").innerHTML = '<span class="muted">Running pipeline...</span>';
+      const res = await fetch("/api/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById("last-run").innerHTML = `<span class="badge err">Error: ${esc(data.detail)}</span>`;
+        return;
+      }
+      currentSnapshot = data.snapshot;
+      renderLastRun(data);
+      renderAll();
+    }
+
+    function renderLastRun(data) {
+      const r = data.reality;
+      const cls = data.classification_side_branch;
+      let html = `<div class="list-item">
+        <span class="badge ${r.status === 'ok' ? 'ok' : 'err'}">REALITY: ${esc(r.status.toUpperCase())}</span>
+        ${r.observation ? ` <b>Obs #${r.observation.id}</b>: <span class="bidi">${esc(r.observation.raw_text)}</span>` : ""}
+        <span class="muted"> | accepted=${r.outcomes.length}, norm_drops=${r.normalization_drops}, val_drops=${r.validation_drops}, attempts=${r.provider_attempts}</span>
+        ${r.error ? `<div class="mono" style="color:var(--red);margin-top:4px">${esc(r.error)}</div>` : ""}
+      </div>`;
+      if (cls) {
+        html += `<div class="list-item">
+          <span class="badge iso">[6] CLASSIFICATION SIDE BRANCH (ISOLATED — NOT STORED)</span>
+          ${cls.status === "ok"
+            ? `<span class="muted"> accepted=${cls.accepted.length}, dropped=${cls.dropped.length}</span>`
+            : `<span class="badge err">FAILED (isolated): ${esc(cls.error_type)}</span>`}
+          ${cls.accepted.map(p => `<div class="mono" style="margin-top:4px">• ${esc(p.semantic_type)} | ${esc(p.subject || "?")} ${esc(p.predicate)} ${esc(p.object_text || "")} (conf=${Number(p.confidence).toFixed(2)}, ${esc(p.derivation_type)})</div>`).join("")}
+          ${cls.dropped.map(d => `<div class="mono" style="color:var(--amber);margin-top:4px">× drop ${esc(d.reason_code)}: ${esc(d.error_type)}</div>`).join("")}
+        </div>`;
+      }
+      document.getElementById("last-run").innerHTML = html;
+    }
+
+    function renderAll() {
+      const c = currentSnapshot.counts;
+      document.getElementById("stats-bar").innerHTML = `
+        <div class="stat-pill">Observations<b>${c.observations}</b></div>
+        <div class="stat-pill">Assertions<b>${c.assertions}</b></div>
+        <div class="stat-pill">Entities<b>${c.entities}</b></div>
+        <div class="stat-pill">Relationships<b>${c.relationships}</b></div>
+        <div class="stat-pill audit">Audit Drops<b>${c.audit_drops}</b></div>
+      `;
+      renderGraph();
+      renderTab();
+    }
+
+    function renderGraph() {
+      const svg = document.getElementById("graph-svg");
+      const { nodes, edges } = currentSnapshot.graph;
+      if (!nodes.length) {
+        svg.innerHTML = `<text x="380" y="195" text-anchor="middle" fill="#64748b" font-size="14">No entities in Reality yet.</text>`;
+        return;
+      }
+      const cx = 380, cy = 195, rx = 250, ry = 135;
+      const pos = {};
+      nodes.forEach((n, i) => {
+        const angle = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
+        pos[n.id] = {
+          x: nodes.length === 1 ? cx : cx + rx * Math.cos(angle),
+          y: nodes.length === 1 ? cy : cy + ry * Math.sin(angle),
+        };
+      });
+
+      let out = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/></marker></defs>`;
+      edges.forEach(e => {
+        const a = pos[e.source_id], b = pos[e.target_id];
+        if (!a || !b) return;
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - 8;
+        out += `<g style="cursor:pointer" onclick="inspectTrace(${e.relationship_id})">
+          <line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)" />
+          <text x="${mx}" y="${my}" text-anchor="middle" fill="#fbbf24" font-size="11">${esc(e.relation_type)}</text>
+        </g>`;
+      });
+      nodes.forEach(n => {
+        const p = pos[n.id];
+        const color = TYPE_COLORS[n.entity_type] || "#94a3b8";
+        out += `<g style="cursor:pointer" onclick="inspectEntity(${n.id})">
+          <circle cx="${p.x}" cy="${p.y}" r="24" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="2" />
+          <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">${esc(n.name)}</text>
+          <text x="${p.x}" y="${p.y + 40}" text-anchor="middle" fill="#94a3b8" font-size="10">${esc(n.entity_type)} (#${n.id})</text>
+        </g>`;
+      });
+      svg.innerHTML = out;
+    }
+
+    async function inspectEntity(id) {
+      const res = await fetch(`/api/entities/${id}`);
+      const p = await res.json();
+      document.getElementById("inspector-title").textContent = `Entity #${p.entity.id}: ${p.entity.name} (${p.entity.entity_type})`;
+      let html = `<h3>Attributes &amp; Evolution History (RFC-004 §11)</h3>`;
+      if (!p.attributes.length) html += `<div class="muted">No attributes recorded.</div>`;
+      p.attributes.forEach(a => {
+        html += `<div class="list-item">
+          <b>${esc(a.key)}</b> = <span class="badge ok">${esc(a.current_value)}</span>
+          <div class="muted">Latest source: Obs #${a.latest_observation_id} — <span class="bidi">"${esc(a.latest_observation_text)}"</span></div>
+          <div class="mono" style="margin-top:4px">History (${a.history.length}): ${a.history.map(h => `${esc(h.value)} (Obs #${h.observation_id})`).join(" → ")}</div>
+        </div>`;
+      });
+      html += `<h3>Relationships</h3>`;
+      const rels = [...p.outgoing.map(r => ({...r, dir:"→"})), ...p.incoming.map(r => ({...r, dir:"←"}))];
+      if (!rels.length) html += `<div class="muted">No relationships.</div>`;
+      rels.forEach(r => {
+        html += `<div class="list-item" style="cursor:pointer" onclick="inspectTrace(${r.relationship_id})">
+          ${esc(r.source_entity_name)} <b>-[${esc(r.relation_type)}]-&gt;</b> ${esc(r.target_entity_name)}
+          <div class="muted">Obs #${r.observation_id}: <span class="bidi">"${esc(r.observation_text)}"</span></div>
+        </div>`;
+      });
+      document.getElementById("inspector-body").innerHTML = html;
+    }
+
+    async function inspectTrace(relId) {
+      const res = await fetch(`/api/trace/${relId}`);
+      const t = await res.json();
+      document.getElementById("inspector-title").textContent = `Provenance Trace: Relationship #${t.relationship.id}`;
+      document.getElementById("inspector-body").innerHTML = `
+        <div class="list-item"><b>1. Relationship #${t.relationship.id}</b>: type=<span class="mono">${esc(t.relationship.relation_type)}</span> (Entity #${t.relationship.source_entity_id} → Entity #${t.relationship.target_entity_id})</div>
+        <div class="list-item"><b>2. Originating Assertion #${t.assertion.id}</b>: <span class="bidi">${esc(t.assertion.subject)} (${esc(t.assertion.subject_type)}) ${esc(t.assertion.predicate)} ${esc(t.assertion.object)} (${esc(t.assertion.object_type)})</span></div>
+        <div class="list-item"><b>3. Ground-Truth Observation #${t.observation.id}</b>: <div class="bidi" style="margin-top:4px;font-size:1rem">"${esc(t.observation.raw_text)}"</div></div>
+      `;
+    }
+
+    function showTab(name, btn) {
+      activeTab = name;
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderTab();
+    }
+
+    function renderTab() {
+      const box = document.getElementById("tab-content");
+      if (activeTab === "timeline") {
+        const items = currentSnapshot.timeline;
+        if (!items.length) { box.innerHTML = '<div class="muted">No observations recorded yet.</div>'; return; }
+        box.innerHTML = items.map(e => `
+          <div class="list-item">
+            <b>Observation #${e.observation.id}</b> <span class="muted mono">${esc(e.observation.created_at)}</span>
+            <div class="bidi" style="margin:4px 0">"${esc(e.observation.raw_text)}"</div>
+            ${e.assertions.map(a => `<div class="mono muted">↳ Assertion #${a.id} [${esc(a.assertion_type)}]: ${esc(a.subject)} ${esc(a.predicate)} ${esc(a.object)}</div>`).join("") || '<div class="muted mono">↳ (no assertions stored)</div>'}
+          </div>
+        `).join("");
+      } else if (activeTab === "audit") {
+        const recs = currentSnapshot.audit.records;
+        if (!recs.length) { box.innerHTML = '<div class="muted">Audit store has 0 drops.</div>'; return; }
+        box.innerHTML = recs.map(r => `
+          <div class="list-item">
+            <span class="badge warn">Drop #${r.id} · ${esc(r.stage)}</span>
+            <span class="muted"> Obs #${r.observation_id} · snapshot v${r.snapshot_version}</span>
+            <div class="mono" style="margin-top:4px">reason: ${esc(r.reason_preview)}</div>
+            <div class="mono muted">payload: ${esc(r.payload_preview)}</div>
+            <div class="mono muted">sha256: ${esc(r.payload_hash)} (truncated=${r.payload_truncated})</div>
+          </div>
+        `).join("");
+      } else {
+        const frags = currentSnapshot.fragmentation;
+        if (!frags.length) { box.innerHTML = '<div class="muted">No entity fragmentation clusters detected.</div>'; return; }
+        box.innerHTML = frags.map(f => `
+          <div class="list-item">
+            <span class="badge warn">Possible Fragmentation · ${esc(f.entity_type)}</span>
+            <div class="bidi" style="margin-top:4px">Entities: ${f.names.map((n, i) => `#${f.entity_ids[i]} "${esc(n)}"`).join(" , ")} (normalized: <span class="mono">${esc(f.normalized_key)}</span>)</div>
+          </div>
+        `).join("");
+      }
+    }
+
+    loadSnapshot();
+  </script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+"""
+Tests for Zehn's lightweight FastAPI visualization & demo server (web/app.py).
+Lives in tests/e2e/ to inherit the isolated temp SQLite database fixture.
+"""
+
+import ast
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from reality import db
+from tests.support.stub_llm_server import StubLLMServer, chat_completion
+from web.app import app
+
+WEB_SOURCE = Path(__file__).resolve().parents[2] / "web" / "app.py"
+
+
+def _imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+    return modules
+
+
+def test_index_and_empty_snapshot_render_cleanly():
+    client = TestClient(app)
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "Zehn — Personal Reality Explorer" in home.text
+
+    snap = client.get("/api/snapshot")
+    assert snap.status_code == 200
+    assert snap.json()["counts"] == {
+        "observations": 0,
+        "assertions": 0,
+        "entities": 0,
+        "relationships": 0,
+        "audit_drops": 0,
+        "fragmentation_clusters": 0,
+    }
+
+
+def test_demo_seed_populates_reality_provenance_attribute_history_and_audit():
+    client = TestClient(app)
+
+    seeded = client.post("/api/demo/seed?reset=true")
+    assert seeded.status_code == 200
+    data = seeded.json()
+    assert data["counts"]["observations"] == 4
+    assert data["counts"]["relationships"] == 3
+    assert data["counts"]["audit_drops"] == 3
+
+    # Inspect entity profile for Mehrsan (#1): mood evolved happy -> focused.
+    profile = client.get("/api/entities/1")
+    assert profile.status_code == 200
+    mood = next(a for a in profile.json()["attributes"] if a["key"] == "mood")
+    assert mood["current_value"] == "focused"
+    assert [h["value"] for h in mood["history"]] == ["happy", "focused"]
+
+    # Inspect Relationship -> Assertion -> Observation trace.
+    trace = client.get("/api/trace/1")
+    assert trace.status_code == 200
+    assert trace.json()["observation"]["raw_text"] == "Mehrsan studies at Urmia University."
+
+    # Audit endpoint returns persisted drops read-only.
+    audit = client.get("/api/audit")
+    assert audit.status_code == 200
+    assert audit.json()["total_drops"] == 3
+
+
+def test_ingest_over_stub_llm_server_with_isolated_classification_side_branch():
+    client = TestClient(app)
+    rel = {
+        "assertion_type": "relationship",
+        "subject_text": "Sara",
+        "subject_type": "Person",
+        "predicate": "works_at",
+        "object_text": "Acme",
+        "object_type": "Company",
+    }
+    proposal = {
+        "source_observation_id": "1",
+        "semantic_type": "Fact",
+        "candidate_subject_descriptor": {"label": "Sara", "attributes": []},
+        "predicate": "works_at",
+        "object_text": "Acme",
+        "temporal_markers": [],
+        "classification_confidence": 0.9,
+        "derivation_metadata": {"derivation_type": "explicit", "engine": "qwen-stub"},
+    }
+
+    with StubLLMServer() as server:
+        server.add_json(chat_completion(json.dumps({"claims": [rel]})))
+        server.add_json(chat_completion(json.dumps({"proposals": [proposal]})))
+
+        res = client.post(
+            "/api/ingest",
+            json={
+                "text": "Sara works at Acme",
+                "mode": "llm",
+                "model": "qwen-stub",
+                "base_url": server.base_url,
+                "classify": True,
+            },
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["reality"]["status"] == "ok"
+    assert len(body["reality"]["outcomes"]) == 1
+    assert body["classification_side_branch"]["isolated"] is True
+    assert body["classification_side_branch"]["stored"] is False
+    assert len(body["classification_side_branch"]["accepted"]) == 1
+    assert body["snapshot"]["counts"]["relationships"] == 1
+
+
+def test_web_app_is_strictly_a_thin_presentation_layer():
+    imported = _imported_modules(WEB_SOURCE)
+    forbidden = (
+        "sqlite3",
+        "reality.repository",
+        "reality.orchestrator",
+        "reality.audit_store",
+        "reality.providers",
+        "reality.classification",
+        "reality.extraction",
+    )
+    offenders = sorted(
+        m for m in imported if any(m == f or m.startswith(f + ".") for f in forbidden)
+    )
+    assert offenders == []

@@ -1,0 +1,468 @@
+"""
+web/app.py
+
+Optional Demonstration UI for Zehn (frozen presentation layer — NOT part of
+the Reality Engine).
+
+Architectural boundary:
+  * Holds NO SQL, NO business rules, NO provider wiring, and NO orchestration
+    duplication.
+  * NEVER imports sqlite3, reality.repository, reality.orchestrator,
+    reality.audit_store, reality.providers, reality.classification, or
+    reality.extraction.
+  * Delegates ALL write & side-branch execution to the single core composition
+    root ``reality.cli.create_runtime``.
+  * Delegates ALL reads to ``reality.engine``, ``reality.projections``, and
+    ``reality.audit_diagnostics``.
+  * Removing the entire ``web/`` package has zero effect on core Zehn.
+
+Run:
+    python -m uvicorn web.app:app --reload --port 8000
+"""
+
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from reality import db
+from reality.audit_diagnostics import count_drops, drops_for_observation
+from reality.cli import audit_path_for, create_runtime
+from reality.engine import get_full_trace, get_reality_snapshot
+from reality.projections import (
+    build_all_entity_profiles,
+    build_entity_profile,
+    build_graph_projection,
+    build_timeline,
+    detect_fragmentation_candidates,
+)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_HTML = STATIC_DIR / "index.html"
+
+app = FastAPI(
+    title="Zehn — Personal Reality Explorer (Optional Demo UI)",
+    description=(
+        "Read-only visualization & live demonstration UI over Zehn's Reality "
+        "Projections and shared runtime. Not part of the Reality Engine."
+    ),
+    version="0.4.0",
+)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _serialize_audit_records(obs_ids: list[int]) -> dict[str, Any]:
+    path = audit_path_for()
+    if not path.exists():
+        return {"total_drops": 0, "records": []}
+    try:
+        total = count_drops(path)
+        records: list[dict[str, Any]] = []
+        for oid in obs_ids:
+            for rec in drops_for_observation(path, oid):
+                records.append(
+                    {
+                        "id": rec.id,
+                        "recorded_at": _iso(rec.recorded_at),
+                        "observation_id": rec.observation_id,
+                        "stage": rec.stage,
+                        "reason_preview": rec.reason_preview,
+                        "reason_truncated": rec.reason_truncated,
+                        "reason_hash": rec.reason_hash,
+                        "payload_preview": rec.payload_preview,
+                        "payload_truncated": rec.payload_truncated,
+                        "payload_hash": rec.payload_hash,
+                        "snapshot_version": rec.snapshot_version,
+                    }
+                )
+        records.sort(key=lambda r: r["id"])
+        return {"total_drops": total, "records": records}
+    except Exception as exc:
+        if type(exc).__name__ == "AuditSchemaMismatch":
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise
+
+
+def _serialize_profile(profile: Any) -> dict[str, Any]:
+    return {
+        "entity": {
+            "id": profile.entity.id,
+            "name": profile.entity.name,
+            "entity_type": profile.entity.entity_type,
+            "attributes": dict(profile.entity.attributes),
+            "created_at": _iso(profile.entity.created_at),
+            "updated_at": _iso(profile.entity.updated_at),
+        },
+        "attributes": [
+            {
+                "key": a.key,
+                "current_value": a.current_value,
+                "latest_assertion_id": a.latest_assertion_id,
+                "latest_observation_id": a.latest_observation_id,
+                "latest_observation_text": a.latest_observation_text,
+                "history": [
+                    {
+                        "assertion_id": h.assertion_id,
+                        "observation_id": h.observation_id,
+                        "observation_text": h.observation_text,
+                        "value": h.value,
+                        "asserted_at": _iso(h.asserted_at),
+                    }
+                    for h in a.history
+                ],
+            }
+            for a in profile.attributes
+        ],
+        "outgoing": [
+            {**asdict(r), "created_at": _iso(r.created_at)} for r in profile.outgoing
+        ],
+        "incoming": [
+            {**asdict(r), "created_at": _iso(r.created_at)} for r in profile.incoming
+        ],
+        "supporting_observation_ids": list(profile.supporting_observation_ids),
+    }
+
+
+def _snapshot_payload() -> dict[str, Any]:
+    db.initialize_database()
+    snap = get_reality_snapshot()
+    graph = build_graph_projection(snap)
+    timeline = build_timeline(snap)
+    profiles = build_all_entity_profiles(snap)
+    fragmentation = detect_fragmentation_candidates(snap)
+    obs_ids = [o.id for o in snap.observations if o.id is not None]
+    audit = _serialize_audit_records(obs_ids)
+
+    return {
+        "counts": {
+            "observations": len(snap.observations),
+            "assertions": len(snap.assertions),
+            "entities": len(snap.entities),
+            "relationships": len(snap.relationships),
+            "audit_drops": audit["total_drops"],
+            "fragmentation_clusters": len(fragmentation),
+        },
+        "graph": {
+            "nodes": [asdict(n) for n in graph.nodes],
+            "edges": [asdict(e) for e in graph.edges],
+        },
+        "profiles": [_serialize_profile(p) for p in profiles],
+        "timeline": [
+            {
+                "observation": {
+                    "id": entry.observation.id,
+                    "raw_text": entry.observation.raw_text,
+                    "created_at": _iso(entry.observation.created_at),
+                },
+                "assertions": [
+                    {
+                        "id": a.id,
+                        "assertion_type": a.assertion_type,
+                        "subject": a.subject,
+                        "subject_type": a.subject_type,
+                        "predicate": a.predicate,
+                        "object": a.object,
+                        "object_type": a.object_type,
+                        "created_at": _iso(a.created_at),
+                    }
+                    for a in entry.assertions
+                ],
+            }
+            for entry in timeline
+        ],
+        "fragmentation": [asdict(c) for c in fragmentation],
+        "audit": audit,
+    }
+
+
+class IngestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1)
+    mode: str = Field(default="llm", pattern="^(llm|replay)$")
+    model: str | None = None
+    base_url: str = "http://127.0.0.1:11434/v1"
+    api_key: str | None = None
+    timeout: float = Field(default=180.0, gt=0)
+    structured_output: bool = True
+    classify: bool = False
+    replay_claims: Any = None
+    replay_proposals: Any = None
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    if not INDEX_HTML.exists():
+        raise HTTPException(status_code=500, detail="index.html is missing")
+    return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"))
+
+
+@app.get("/api/snapshot")
+def api_snapshot() -> dict[str, Any]:
+    return _snapshot_payload()
+
+
+@app.get("/api/entities/{entity_id}")
+def api_entity(entity_id: int) -> dict[str, Any]:
+    db.initialize_database()
+    profile = build_entity_profile(get_reality_snapshot(), entity_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail=f"Entity #{entity_id} not found")
+    return _serialize_profile(profile)
+
+
+@app.get("/api/trace/{relationship_id}")
+def api_trace(relationship_id: int) -> dict[str, Any]:
+    db.initialize_database()
+    trace = get_full_trace(relationship_id)
+    if trace is None:
+        raise HTTPException(status_code=404, detail=f"Relationship #{relationship_id} not found")
+    rel, assertion, obs = trace
+    return {
+        "relationship": {
+            "id": rel.id,
+            "source_entity_id": rel.source_entity_id,
+            "target_entity_id": rel.target_entity_id,
+            "relation_type": rel.relation_type,
+            "assertion_id": rel.assertion_id,
+            "created_at": _iso(rel.created_at),
+        },
+        "assertion": {
+            "id": assertion.id,
+            "observation_id": assertion.observation_id,
+            "assertion_type": assertion.assertion_type,
+            "subject": assertion.subject,
+            "subject_type": assertion.subject_type,
+            "predicate": assertion.predicate,
+            "object": assertion.object,
+            "object_type": assertion.object_type,
+            "metadata": assertion.metadata,
+            "created_at": _iso(assertion.created_at),
+        },
+        "observation": {
+            "id": obs.id,
+            "raw_text": obs.raw_text,
+            "created_at": _iso(obs.created_at),
+        },
+    }
+
+
+@app.get("/api/audit")
+def api_audit() -> dict[str, Any]:
+    db.initialize_database()
+    snap = get_reality_snapshot()
+    obs_ids = [o.id for o in snap.observations if o.id is not None]
+    return _serialize_audit_records(obs_ids)
+
+
+@app.post("/api/ingest")
+def api_ingest(req: IngestRequest) -> dict[str, Any]:
+    if not req.text.strip():
+        raise HTTPException(status_code=422, detail="Observation text must not be blank")
+
+    db.initialize_database()
+    try:
+        if req.mode == "replay":
+            if req.replay_claims is None:
+                raise HTTPException(status_code=422, detail="replay_claims is required when mode='replay'")
+            runtime = create_runtime(
+                replay_steps=[req.replay_claims],
+                replay_classification_steps=(
+                    [req.replay_proposals] if req.replay_proposals is not None else None
+                ),
+                classify=req.classify,
+            )
+        else:
+            if not req.model or not req.model.strip():
+                raise HTTPException(status_code=422, detail="model is required when mode='llm'")
+            runtime = create_runtime(
+                model=req.model,
+                base_url=req.base_url,
+                api_key=req.api_key,
+                timeout=req.timeout,
+                structured_output=req.structured_output,
+                classify=req.classify,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    run = runtime.ingest(req.text)
+    outcomes_data = [
+        {
+            "assertion_id": o.assertion.id,
+            "assertion_type": o.assertion.assertion_type,
+            "subject": o.assertion.subject,
+            "subject_type": o.assertion.subject_type,
+            "predicate": o.assertion.predicate,
+            "object": o.assertion.object,
+            "object_type": o.assertion.object_type,
+            "subject_entity_id": o.subject_entity.id,
+            "object_entity_id": o.object_entity.id if o.object_entity else None,
+            "relationship_id": o.relationship.id if o.relationship else None,
+        }
+        for o in run.outcomes
+    ]
+
+    classification_data: dict[str, Any] | None = None
+    if run.observation is not None:
+        branch = runtime.classify_isolated(run.observation)
+        if branch is not None:
+            classification_data = {
+                "status": branch.status,
+                "isolated": True,
+                "stored": False,
+                "error_type": branch.error_type,
+                "accepted": [
+                    {
+                        "semantic_type": p.semantic_type,
+                        "subject": p.candidate_subject_descriptor.label
+                        if p.candidate_subject_descriptor
+                        else None,
+                        "predicate": p.predicate,
+                        "object_text": p.object_text,
+                        "confidence": p.classification_confidence,
+                        "derivation_type": p.derivation_metadata.derivation_type,
+                        "engine": p.derivation_metadata.engine,
+                        "temporal_markers": [
+                            {"label": m.label, "value": m.value} for m in p.temporal_markers
+                        ],
+                    }
+                    for p in branch.accepted
+                ],
+                "dropped": [
+                    {
+                        "reason_code": d.reason_code,
+                        "error_type": d.error_type,
+                        "details": [
+                            {"type": det.type, "loc": list(det.loc), "msg": det.msg}
+                            for det in d.details
+                        ],
+                    }
+                    for d in branch.dropped
+                ],
+            }
+
+    return {
+        "reality": {
+            "status": "ok" if run.status == "ok" else "failed",
+            "error": f"{type(run.error).__name__}: {run.error}" if run.error else None,
+            "observation": {
+                "id": run.observation.id,
+                "raw_text": run.observation.raw_text,
+                "created_at": _iso(run.observation.created_at),
+            }
+            if run.observation
+            else None,
+            "outcomes": outcomes_data,
+            "normalization_drops": run.normalization_drops,
+            "validation_drops": run.validation_drops,
+            "provider_attempts": run.provider_attempts,
+        },
+        "classification_side_branch": classification_data,
+        "snapshot": _snapshot_payload(),
+    }
+
+
+@app.post("/api/demo/seed")
+def api_demo_seed(reset: bool = True) -> dict[str, Any]:
+    """
+    Demo-only endpoint: optionally resets local demo DB files and runs a
+    curated bilingual (EN + FA) showcase through create_runtime(), including
+    valid claims, attribute evolution, and firewall drops.
+    """
+    if reset:
+        for path in (Path(db.DB_PATH), audit_path_for()):
+            if path.exists():
+                path.unlink()
+    db.initialize_database()
+
+    demo_script = [
+        (
+            "Mehrsan studies at Urmia University.",
+            [
+                {
+                    "assertion_type": "relationship",
+                    "subject_text": "Mehrsan",
+                    "subject_type": "Person",
+                    "predicate": "studies_at",
+                    "object_text": "Urmia University",
+                    "object_type": "University",
+                },
+                "malformed_string_fragment",
+                {
+                    "assertion_type": "relationship",
+                    "subject_text": "Mehrsan",
+                    "subject_type": "Person",
+                    "predicate": "studies_at",
+                    "object_text": "Fake",
+                    "object_type": "University",
+                    "entity_uuid": "smuggled-authority-id",
+                },
+            ],
+        ),
+        (
+            "Mehrsan is happy about the Reality Engine progress.",
+            [
+                {
+                    "assertion_type": "attribute",
+                    "subject_text": "Mehrsan",
+                    "subject_type": "Person",
+                    "predicate": "mood",
+                    "object_text": "happy",
+                }
+            ],
+        ),
+        (
+            "Mehrsan is focused before the thesis defense.",
+            [
+                {
+                    "assertion_type": "attribute",
+                    "subject_text": "Mehrsan",
+                    "subject_type": "Person",
+                    "predicate": "mood",
+                    "object_text": "focused",
+                },
+                {
+                    "assertion_type": "unsupported_kind",
+                    "subject_text": "Mehrsan",
+                    "subject_type": "Person",
+                    "predicate": "x",
+                    "object_text": "y",
+                },
+            ],
+        ),
+        (
+            "سارا در شرکت آکمه کار می‌کند و با مهرسان همکار است.",
+            [
+                {
+                    "assertion_type": "relationship",
+                    "subject_text": "سارا",
+                    "subject_type": "Person",
+                    "predicate": "works_at",
+                    "object_text": "شرکت آکمه",
+                    "object_type": "Company",
+                },
+                {
+                    "assertion_type": "relationship",
+                    "subject_text": "سارا",
+                    "subject_type": "Person",
+                    "predicate": "collaborates_with",
+                    "object_text": "Mehrsan",
+                    "object_type": "Person",
+                },
+            ],
+        ),
+    ]
+
+    runtime = create_runtime(replay_steps=[claims for _, claims in demo_script])
+    for sentence, _ in demo_script:
+        runtime.ingest(sentence)
+
+    return _snapshot_payload()
