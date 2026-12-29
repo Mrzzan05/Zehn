@@ -30,6 +30,7 @@ Run:  python -m reality.cli "Sara works at Acme" --model qwen3-30b-a3b-thinking-
 """
 
 import argparse
+from dataclasses import dataclass
 import json
 import sys
 from datetime import datetime, timezone
@@ -47,7 +48,7 @@ from reality.classification.exceptions import ClassificationError
 from reality.classification.pipeline import classify_observation
 from reality.engine import get_full_trace, get_reality_snapshot
 from reality.extraction.contracts import DroppedClaim
-from reality.extraction.errors import ExtractionError
+from reality.extraction.errors import ExtractionError, ExtractionMalformedOutput
 from reality.orchestrator import ingest_observation
 from reality.provider_errors import ProviderError, ProviderInvalidResponse
 from reality.providers.classification import OpenAICompatibleClassificationProvider
@@ -57,6 +58,12 @@ from reality.schemas import Observation
 __all__ = [
     "CliInputError",
     "ReplayProvider",
+    "ReplayClassifier",
+    "RealityRunResult",
+    "ClassificationBranchResult",
+    "ZehnRuntime",
+    "create_runtime",
+    "audit_path_for",
     "load_replay_steps",
     "print_reality_model",
     "run_sentence",
@@ -94,6 +101,24 @@ class ReplayProvider:
                 f"replay script has no entry for call {self._next + 1} "
                 f"(it has {len(self._steps)})"
             )
+        step = self._steps[self._next]
+        self._next += 1
+        return step
+
+
+class ReplayClassifier:
+    """
+    Deterministic offline classifier returning scripted proposal payloads,
+    one entry per call, unchanged. Never mutates or validates output.
+    """
+
+    def __init__(self, steps: Sequence[Any]) -> None:
+        self._steps = tuple(steps)
+        self._next = 0
+
+    def classify(self, observation: Any) -> object:
+        if self._next >= len(self._steps):
+            return []
         step = self._steps[self._next]
         self._next += 1
         return step
@@ -167,9 +192,190 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def audit_path_for(reality_db_path: "str | Path | None" = None) -> Path:
+    """Derive the sibling persistent audit.db path for a Reality SQLite file."""
+    base = Path(db.DB_PATH) if reality_db_path is None else Path(reality_db_path)
+    return base.with_name("audit.db")
+
+
 def _audit_path() -> Path:
     # Read at call time, so whatever redirects db.DB_PATH redirects the audit file too.
-    return Path(db.DB_PATH).with_name("audit.db")
+    return audit_path_for()
+
+
+@dataclass(frozen=True)
+class RealityRunResult:
+    """Outcome of running one sentence through the Reality path via ZehnRuntime."""
+
+    status: str  # "ok" | "malformed" | "provider_error" | "internal_error"
+    observation: Observation | None
+    outcomes: tuple[Any, ...]
+    normalization_drops: int
+    validation_drops: int
+    provider_attempts: int
+    drops: tuple[DroppedClaim, ...]
+    raw_outputs: tuple[Any, ...]
+    error: Exception | None = None
+
+
+@dataclass(frozen=True)
+class ClassificationBranchResult:
+    """Outcome of running the isolated classification side branch (I-31/I-32)."""
+
+    status: str  # "ok" | "isolated_error"
+    provider_name: str
+    calls: int
+    accepted: tuple[Any, ...]
+    dropped: tuple[Any, ...]
+    raw_outputs: tuple[Any, ...]
+    error_type: str | None = None
+
+
+class ZehnRuntime:
+    """
+    Shared runtime composition root (RFC-004 §9): wires the persistent audit
+    sink, ingestion tracing, and strictly isolated classification side branch
+    for CLI, optional Web demo UI, and Evaluation without duplicating wiring.
+    """
+
+    def __init__(
+        self,
+        *,
+        provider: Any,
+        classifier: Any = None,
+        audit_path: Path | None = None,
+    ) -> None:
+        self.provider = provider
+        self.classifier = classifier
+        self._audit_path_override = audit_path
+
+    @property
+    def audit_path(self) -> Path:
+        return self._audit_path_override if self._audit_path_override is not None else _audit_path()
+
+    def ingest(self, text: str) -> RealityRunResult:
+        """Persist Observation and run extraction -> firewall -> Reality Engine."""
+        observation = Observation(raw_text=text)
+        sink = _TracingSink(SqliteAuditSink(self.audit_path, clock=_utc_now))
+        tracer = _TracingProvider(self.provider)
+        try:
+            res = ingest_observation(observation, provider=tracer, audit_sink=sink)
+            return RealityRunResult(
+                status="ok",
+                observation=res.observation,
+                outcomes=tuple(res.outcomes),
+                normalization_drops=res.normalization_drops,
+                validation_drops=res.validation_drops,
+                provider_attempts=res.provider_attempts,
+                drops=tuple(sink.drops),
+                raw_outputs=tuple(tracer.raw_outputs),
+            )
+        except ExtractionMalformedOutput as exc:
+            status = "malformed"
+            failure: Exception = exc
+        except ProviderError as exc:
+            status = "provider_error"
+            failure = exc
+        except ExtractionError as exc:
+            status = "internal_error"
+            failure = exc
+
+        return RealityRunResult(
+            status=status,
+            observation=tracer.observation,
+            outcomes=(),
+            normalization_drops=sum(1 for d in sink.drops if d.stage == "normalization"),
+            validation_drops=sum(1 for d in sink.drops if d.stage == "validation"),
+            provider_attempts=tracer.calls,
+            drops=tuple(sink.drops),
+            raw_outputs=tuple(tracer.raw_outputs),
+            error=failure,
+        )
+
+    def classify_isolated(self, persisted: Observation) -> ClassificationBranchResult | None:
+        """
+        Run the sibling classification branch strictly AFTER Reality completes.
+        Display/evaluation only: never stored, never retried, failures isolated.
+        """
+        if self.classifier is None:
+            return None
+        tracer = _TracingClassifier(self.classifier)
+        provider_name = type(self.classifier).__name__
+        try:
+            cls_res = classify_observation(to_classification_observation(persisted), tracer)
+            return ClassificationBranchResult(
+                status="ok",
+                provider_name=provider_name,
+                calls=tracer.calls,
+                accepted=tuple(cls_res.accepted),
+                dropped=tuple(cls_res.dropped),
+                raw_outputs=tuple(tracer.raw_outputs),
+            )
+        except (ProviderError, ClassificationError) as exc:
+            return ClassificationBranchResult(
+                status="isolated_error",
+                provider_name=provider_name,
+                calls=tracer.calls,
+                accepted=(),
+                dropped=(),
+                raw_outputs=tuple(tracer.raw_outputs),
+                error_type=type(exc).__name__,
+            )
+
+
+def create_runtime(
+    *,
+    model: str | None = None,
+    base_url: str = _DEFAULT_LLM_URL,
+    timeout: float = _DEFAULT_TIMEOUT,
+    structured_output: bool = True,
+    api_key: str | None = None,
+    classify: bool = False,
+    replay_steps: Sequence[Any] | None = None,
+    replay_classification_steps: Sequence[Any] | None = None,
+    provider: Any = None,
+    classifier: Any = None,
+    audit_path: Path | None = None,
+) -> ZehnRuntime:
+    """
+    Construct a ZehnRuntime from either an explicit provider, an OpenAI-compatible
+    model configuration, or deterministic offline replay steps.
+    """
+    if provider is not None:
+        built_provider = provider
+        built_classifier = classifier
+    elif replay_steps is not None:
+        built_provider = ReplayProvider(replay_steps)
+        built_classifier = (
+            classifier
+            if classifier is not None
+            else (
+                ReplayClassifier(replay_classification_steps)
+                if classify and replay_classification_steps is not None
+                else None
+            )
+        )
+    elif model is not None:
+        kwargs: dict[str, Any] = {
+            "base_url": base_url,
+            "model": model,
+            "timeout": timeout,
+            "structured_output": structured_output,
+        }
+        if api_key is not None:
+            kwargs["api_key"] = api_key
+        built_provider = OpenAICompatibleProvider(**kwargs)
+        built_classifier = (
+            OpenAICompatibleClassificationProvider(**kwargs) if classify else None
+        )
+    else:
+        raise ValueError("Specify one of provider, model, or replay_steps")
+
+    return ZehnRuntime(
+        provider=built_provider,
+        classifier=built_classifier,
+        audit_path=audit_path,
+    )
 
 
 def _line(out: TextIO, text: str = "") -> None:
@@ -228,38 +434,40 @@ def _proposal_line(index: int, proposal: Any) -> str:
 
 
 def _print_classification_branch(
-    persisted: Observation, classifier: Any, out: TextIO, verbose: bool
+    persisted: Observation, runtime: ZehnRuntime, out: TextIO, verbose: bool
 ) -> None:
     """
     The side branch (RFC-004 section 3, I-31/I-32): classify the persisted
     Observation and DISPLAY the result. Nothing is stored and nothing is
     retried; a failure is shown as isolated and never reaches the caller.
     """
-    label = type(classifier._inner).__name__
-    result = None
-    failure: Exception | None = None
-    try:
-        result = classify_observation(to_classification_observation(persisted), classifier)
-    except (ProviderError, ClassificationError) as exc:
-        failure = exc
+    branch = runtime.classify_isolated(persisted)
+    if branch is None:
+        return
 
     # Printed only now: the classifier has been called after Reality was shown in full.
     _line(out, "[6] CLASSIFICATION (side branch: annotation only, not stored)")
-    _line(out, f"  provider: {label}")
-    _line(out, f"  provider calls: {classifier.calls}")
-    if failure is not None:
-        _line(out, f"  FAILED (isolated): {type(failure).__name__}")
+    _line(out, f"  provider: {branch.provider_name}")
+    _line(out, f"  provider calls: {branch.calls}")
+    if branch.status != "ok":
+        _line(out, f"  FAILED (isolated): {branch.error_type}")
         return
     if verbose:
-        for raw in classifier.raw_outputs:
+        for raw in branch.raw_outputs:
             preview, truncated, _ = snapshot(raw)
             _line(out, f"  raw classification output: {preview}{' [truncated]' if truncated else ''}")
-    _line(out, f"  proposals accepted: {len(result.accepted)}")
-    _line(out, f"  proposals dropped: {len(result.dropped)}")
-    for index, proposal in enumerate(result.accepted, start=1):
+    _line(out, f"  proposals accepted: {len(branch.accepted)}")
+    _line(out, f"  proposals dropped: {len(branch.dropped)}")
+    for index, proposal in enumerate(branch.accepted, start=1):
         _line(out, _proposal_line(index, proposal))
-    for drop in result.dropped:
+    for drop in branch.dropped:
         _line(out, f"  drop {drop.reason_code}: {drop.error_type}")
+        if verbose:
+            for detail in drop.details:
+                loc = ".".join(str(part) for part in detail.loc) or "<root>"
+                _line(out, f"    detail {detail.type} @ {loc}: {detail.msg}")
+            if drop.details_omitted:
+                _line(out, f"    ({drop.details_omitted} more detail(s) omitted)")
 
 
 def run_sentence(
@@ -279,23 +487,16 @@ def run_sentence(
     was persisted before a failure is still shown. Undeclared exceptions are
     bugs and propagate.
     """
+    runtime = ZehnRuntime(provider=provider, classifier=classifier)
     try:
-        observation = Observation(raw_text=text)
+        run = runtime.ingest(text)
     except ValidationError:
         _line(out, "[1] OBSERVATION")
         _line(out, "  FAILED: the sentence is empty")
         return 2
 
-    sink = _TracingSink(SqliteAuditSink(_audit_path(), clock=_utc_now))
-    tracer = _TracingProvider(provider)
-    result = None
-    failure: Exception | None = None
-    try:
-        result = ingest_observation(observation, provider=tracer, audit_sink=sink)
-    except (ProviderError, ExtractionError) as exc:
-        failure = exc
-
-    persisted = result.observation if result is not None else tracer.observation
+    persisted = run.observation
+    failure = run.error
 
     # [1] Observation ---------------------------------------------------
     _line(out, "[1] OBSERVATION")
@@ -311,28 +512,28 @@ def run_sentence(
     if isinstance(provider, ReplayProvider):
         label += " (scripted output, not a model)"
     _line(out, f"  provider: {label}")
-    _line(out, f"  provider calls: {tracer.calls}")
+    _line(out, f"  provider calls: {run.provider_attempts}")
     if verbose:
-        for raw in tracer.raw_outputs:
+        for raw in run.raw_outputs:
             preview, truncated, _ = snapshot(raw)
             _line(out, f"  raw provider output: {preview}{' [truncated]' if truncated else ''}")
     if failure is not None:
         _line(out, f"  FAILED: {type(failure).__name__}: {failure}")
     else:
-        _line(out, f"  claims accepted: {len(result.outcomes)}")
-    for stage in ("normalization", "validation"):
-        _line(out, f"  {stage} drops: {sum(1 for d in sink.drops if d.stage == stage)}")
-    for drop in sink.drops:
+        _line(out, f"  claims accepted: {len(run.outcomes)}")
+    _line(out, f"  normalization drops: {run.normalization_drops}")
+    _line(out, f"  validation drops: {run.validation_drops}")
+    for drop in run.drops:
         _line(out, f"  drop {drop.stage}: {drop.reason}")
 
     # [3] Engine --------------------------------------------------------
     _line(out, "[3] ENGINE")
     if failure is not None:
         _line(out, "  not reached")
-    elif not result.outcomes:
+    elif not run.outcomes:
         _line(out, "  no assertions to apply")
     else:
-        for outcome in result.outcomes:
+        for outcome in run.outcomes:
             a = outcome.assertion
             subject = _entity_label(a.subject, a.subject_type or "?")
             if outcome.relationship is not None:
@@ -357,11 +558,11 @@ def run_sentence(
         _line(out, "  not reached")
     else:
         entity_ids = sorted(
-            {o.subject_entity.id for o in result.outcomes}
-            | {o.object_entity.id for o in result.outcomes if o.object_entity is not None}
+            {o.subject_entity.id for o in run.outcomes}
+            | {o.object_entity.id for o in run.outcomes if o.object_entity is not None}
         )
-        relationship_ids = [o.relationship.id for o in result.outcomes if o.relationship is not None]
-        _line(out, f"  stored assertions: {', '.join(f'#{o.assertion.id}' for o in result.outcomes) or 'none'}")
+        relationship_ids = [o.relationship.id for o in run.outcomes if o.relationship is not None]
+        _line(out, f"  stored assertions: {', '.join(f'#{o.assertion.id}' for o in run.outcomes) or 'none'}")
         _line(out, f"  stored entities: {', '.join(f'#{i}' for i in entity_ids) or 'none'}")
         _line(out, f"  stored relationships: {', '.join(f'#{i}' for i in relationship_ids) or 'none'}")
         traces = [get_full_trace(i) for i in relationship_ids]
@@ -380,7 +581,7 @@ def run_sentence(
 
     # [5] Audit ---------------------------------------------------------
     _line(out, "[5] AUDIT")
-    records = drops_for_observation(_audit_path(), persisted.id) if persisted is not None else ()
+    records = drops_for_observation(runtime.audit_path, persisted.id) if persisted is not None else ()
     _line(out, f"  persisted drops: {len(records)}")
     for record in records:
         _line(out, f"  #{record.id} stage={record.stage} reason={record.reason_preview}")
@@ -388,14 +589,14 @@ def run_sentence(
             _line(out, f"    payload={record.payload_preview}")
             _line(out, f"    hash={record.payload_hash} truncated={record.payload_truncated}")
     if verbose:
-        _line(out, f"  audit store total: {count_drops(_audit_path())}")
+        _line(out, f"  audit store total: {count_drops(runtime.audit_path)}")
 
     if summary:
         print_reality_model(out)
 
     # [6] Classification: a sibling branch, started only once Reality is done and printed.
     if classifier is not None and persisted is not None:
-        _print_classification_branch(persisted, _TracingClassifier(classifier), out, verbose)
+        _print_classification_branch(persisted, runtime, out, verbose)
     return 2 if failure is not None else 0
 
 
@@ -415,6 +616,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--claims", metavar="FILE", help="replay scripted provider output from a JSON array")
     parser.add_argument("--model", metavar="NAME", help="use a real model through an OpenAI-compatible server")
     parser.add_argument("--llm-url", metavar="URL", default=None, help=f"server base URL (default {_DEFAULT_LLM_URL})")
+    parser.add_argument("--api-key", metavar="KEY", default=None, help="optional Bearer API key for hosted OpenAI-compatible endpoints")
     parser.add_argument("--timeout", metavar="SECONDS", type=float, default=None, help=f"per-request timeout (default {_DEFAULT_TIMEOUT:g})")
     parser.add_argument("--no-structured-output", action="store_true", help="do not send a response_format schema")
     parser.add_argument("--classify", action="store_true", help="also run the classification side branch (needs --model); displayed only, never stored")
@@ -429,6 +631,7 @@ def _build_provider(args: argparse.Namespace) -> Any:
         raise CliInputError("--claims (replay) and --model (real model) cannot be combined")
     if args.model is None:
         stray = [flag for flag, given in (("--llm-url", args.llm_url is not None),
+                                          ("--api-key", args.api_key is not None),
                                           ("--timeout", args.timeout is not None),
                                           ("--no-structured-output", args.no_structured_output)) if given]
         if stray:
@@ -439,13 +642,16 @@ def _build_provider(args: argparse.Namespace) -> Any:
                 "--claims FILE to replay scripted provider output."
             )
         return ReplayProvider(load_replay_steps(args.claims))
+    kwargs: dict[str, Any] = {
+        "base_url": args.llm_url if args.llm_url is not None else _DEFAULT_LLM_URL,
+        "model": args.model,
+        "timeout": args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT,
+        "structured_output": not args.no_structured_output,
+    }
+    if args.api_key is not None:
+        kwargs["api_key"] = args.api_key
     try:
-        return OpenAICompatibleProvider(
-            base_url=args.llm_url if args.llm_url is not None else _DEFAULT_LLM_URL,
-            model=args.model,
-            timeout=args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT,
-            structured_output=not args.no_structured_output,
-        )
+        return OpenAICompatibleProvider(**kwargs)
     except ValueError as exc:
         raise CliInputError(str(exc)) from exc
 
@@ -455,13 +661,16 @@ def _build_classifier(args: argparse.Namespace) -> Any:
         return None
     if args.model is None:
         raise CliInputError("--classify needs a real model: pass --model NAME as well")
+    kwargs: dict[str, Any] = {
+        "base_url": args.llm_url if args.llm_url is not None else _DEFAULT_LLM_URL,
+        "model": args.model,
+        "timeout": args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT,
+        "structured_output": not args.no_structured_output,
+    }
+    if args.api_key is not None:
+        kwargs["api_key"] = args.api_key
     try:
-        return OpenAICompatibleClassificationProvider(
-            base_url=args.llm_url if args.llm_url is not None else _DEFAULT_LLM_URL,
-            model=args.model,
-            timeout=args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT,
-            structured_output=not args.no_structured_output,
-        )
+        return OpenAICompatibleClassificationProvider(**kwargs)
     except ValueError as exc:
         raise CliInputError(str(exc)) from exc
 

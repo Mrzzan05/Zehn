@@ -1,7 +1,7 @@
-import json
 from typing import Any, Dict, List
 from pydantic import ValidationError
 
+from reality.bounded_snapshot import project
 from reality.extraction.contracts import (
     NormalizedClaim,
     DroppedClaim,
@@ -74,21 +74,33 @@ def _format_error_paths(error: ValidationError) -> str:
     }
     return ", ".join(sorted(paths))
 
+def _contains_unserializable(node: Any) -> bool:
+    """Inspect an already-bounded project() tree for unserializable markers."""
+    if isinstance(node, dict):
+        if len(node) == 1 and "unserializable_type" in node:
+            return True
+        return any(_contains_unserializable(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_contains_unserializable(v) for v in node)
+    return False
+
+
 def _safe_json_projection(data: Any) -> Dict[str, Any]:
     """
-    Ensures the dropped payload is a deterministic, JSON-compatible dictionary projection.
-    Uses a stable "value" key for non-dictionary fragments.
+    Produce a bounded, deterministic, JSON-compatible dictionary projection
+    using the neutral ``reality.bounded_snapshot.project()`` function.
+
+    Protects the extraction normalization stage against DAG bombs, cyclic
+    containers, non-finite floats (NaN/Inf), huge integers and oversized
+    payloads before any audit sink is called. Uses a stable ``"value"`` key
+    for non-dictionary fragments and preserves an ``"error"`` key whenever
+    unserializable Python objects were encountered.
     """
-    if isinstance(data, dict):
-        try:
-            serialized = json.dumps(data)
-            return json.loads(serialized)
-        except (TypeError, ValueError):
-            return {"error": "unserializable_dict"}
-    else:
-        try:
-            # Use stable key "value" for primitives
-            serialized = json.dumps({"value": data})
-            return json.loads(serialized)
-        except (TypeError, ValueError):
-            return {"error": "unserializable_value"}
+    projected = project(data)
+    if type(data) is dict and isinstance(projected, dict):
+        if _contains_unserializable(projected):
+            return {"error": "unserializable_dict", "projection": projected}
+        return projected
+    if _contains_unserializable(projected):
+        return {"error": "unserializable_value", "value": projected}
+    return {"value": projected}

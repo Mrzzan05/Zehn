@@ -1,7 +1,7 @@
 """
 reality/classification/schemas.py
 
-Semantic Firewall models (RFC-006).
+Semantic Firewall models (RFC-002).
 
 Placed in the classification package on purpose: reality/schemas.py is
 frozen and also defines Assertion / Entity / Relationship, which the engine,

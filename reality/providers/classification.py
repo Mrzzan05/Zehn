@@ -2,31 +2,15 @@
 reality/providers/classification.py
 
 Classification provider for any server that speaks the OpenAI chat-completions
-protocol (LM Studio, Ollama, llama.cpp server, vLLM, ...): one POST to
-``{base_url}/chat/completions`` per classify() call, over the standard library.
+protocol (LM Studio, Ollama, llama.cpp server, vLLM, or hosted OpenAI-
+compatible APIs): one POST to ``{base_url}/chat/completions`` per classify()
+call, delegated to ``reality.providers._transport.OpenAIChatTransport``.
 
 It is the adapter behind ``reality.classification.contracts.ClassificationProvider``
 and feeds the existing classification pipeline. Classification is a sibling
 branch of the Reality path (RFC-004 section 3, I-31): this module imports
 nothing of the Engine, the repository, extraction or the orchestrator, and
 nothing of the Reality path imports it.
-
-Contract (RFC-004 section 13, A10), the same as the extraction provider's
--------------------------------------------------------------------------
-* It returns ONE untrusted output value, however wrong, or raises a declared
-  failure from reality.provider_errors. It never validates, repairs or
-  interprets proposals: the semantic firewall audits whatever comes back.
-* Envelope handling only, never content repair: an inline reasoning prefix
-  ("...</think>") is dropped; the answer is parsed as JSON when it parses; a
-  ``{"proposals": [...]}`` object, and only that exact shape, is unwrapped to
-  its list; anything else is returned as the value or the text it is.
-* `reasoning_content` is never read. No content at all is
-  ProviderInvalidResponse, never an empty list.
-* HTTP errors and unreachable servers are ProviderUnavailable; a server that
-  does not answer in time is ProviderTimeout. Messages carry a status code or
-  a finish reason only, never the prompt, the endpoint or the response body.
-* Exactly one request per classify(): retry belongs to the caller.
-* No sampling or length parameters are sent: the model's own preset governs.
 
 Specific to classification
 --------------------------
@@ -40,19 +24,10 @@ Specific to classification
   the prompt. That is guidance, not trust: the firewall still verifies
   provenance and drops a mismatch.
 * Only the observation's raw content is sent as the user message.
-
-The HTTP handling below deliberately duplicates the extraction provider's for
-now. tests/providers/test_transport_contract.py runs the same cases against
-both copies so they cannot drift; the shared part is extracted only if real
-duplication is confirmed after T3.
 """
 
-import http.client
-import json
 import typing
-import urllib.error
-import urllib.request
-from typing import Any, Final
+from typing import Any
 
 from reality.classification.schemas import (
     CandidateAttribute,
@@ -64,9 +39,10 @@ from reality.classification.schemas import (
     TemporalLabel,
     TemporalMarker,
 )
-from reality.provider_errors import ProviderInvalidResponse, ProviderTimeout, ProviderUnavailable
+from reality.providers._transport import OpenAIChatTransport
 
-_REASONING_END: Final = "</think>"
+__all__ = ["OpenAICompatibleClassificationProvider"]
+
 _DERIVATION_TYPES = typing.get_args(DerivationMetadata.model_fields["derivation_type"].annotation)
 
 
@@ -116,84 +92,33 @@ def _response_schema(observation_id: str, engine: str) -> dict[str, Any]:
 
 
 class OpenAICompatibleClassificationProvider:
-    def __init__(self, *, base_url: str, model: str, timeout: float = 600.0, structured_output: bool = True) -> None:
-        if not base_url.strip():
-            raise ValueError("base_url must not be blank")
-        if not model.strip():
-            raise ValueError("model must not be blank")
-        if timeout <= 0:
-            raise ValueError("timeout must be positive")
-        self._url = base_url.strip().rstrip("/") + "/chat/completions"
-        self._model = model
-        self._timeout = timeout
-        self._structured_output = structured_output
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        timeout: float = 600.0,
+        structured_output: bool = True,
+        api_key: str | None = None,
+    ) -> None:
+        self._transport = OpenAIChatTransport(
+            base_url=base_url,
+            model=model,
+            timeout=timeout,
+            structured_output=structured_output,
+            api_key=api_key,
+        )
+        # Preserve inspected attributes for contract tests.
+        self._url = self._transport.url
+        self._model = self._transport.model
+        self._timeout = self._transport.timeout
+        self._structured_output = self._transport.structured_output
 
     def classify(self, observation: ClassificationObservation) -> object:
-        payload = self._request_body(observation)
-        raw = self._post(payload)
-        content, finish_reason = self._read_message(raw)
-        return self._to_output_value(content, finish_reason)
-
-    def _request_body(self, observation: ClassificationObservation) -> bytes:
-        body: dict[str, Any] = {
-            "model": self._model,
-            "stream": False,
-            "messages": [
-                {"role": "system", "content": _system_prompt(observation.observation_id, self._model)},
-                {"role": "user", "content": observation.raw_content},
-            ],
-        }
-        if self._structured_output:
-            body["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {"name": "proposals", "strict": True,
-                                "schema": _response_schema(observation.observation_id, self._model)},
-            }
-        return json.dumps(body, ensure_ascii=False).encode("utf-8")
-
-    def _post(self, payload: bytes) -> bytes:
-        request = urllib.request.Request(self._url, data=payload, method="POST",
-                                         headers={"Content-Type": "application/json; charset=utf-8"})
-        try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            raise ProviderUnavailable(f"provider answered HTTP {exc.code}") from None
-        except TimeoutError:
-            raise ProviderTimeout("provider did not answer within the timeout") from None
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, TimeoutError):
-                raise ProviderTimeout("provider did not answer within the timeout") from None
-            raise ProviderUnavailable("provider could not be reached") from None
-        except (OSError, http.client.HTTPException):
-            raise ProviderUnavailable("provider connection failed") from None
-
-    @staticmethod
-    def _read_message(raw: bytes) -> tuple[str, Any]:
-        try:
-            choice = json.loads(raw)["choices"][0]
-            content = choice["message"]["content"]
-            finish_reason = choice.get("finish_reason")
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            raise ProviderInvalidResponse("provider response has no readable message") from None
-        if content is None:
-            content = ""
-        if not isinstance(content, str):
-            raise ProviderInvalidResponse("provider message content is not text")
-        return content, finish_reason
-
-    @staticmethod
-    def _to_output_value(content: str, finish_reason: Any) -> Any:
-        if _REASONING_END in content:
-            content = content.rsplit(_REASONING_END, 1)[1]
-        text = content.strip()
-        if not text:
-            raise ProviderInvalidResponse(f"model returned no content (finish_reason={finish_reason})")
-        try:
-            value = json.loads(text)
-        except ValueError:
-            return text
-        if isinstance(value, dict) and set(value) == {"proposals"}:
-            return value["proposals"]
-        return value
+        return self._transport.complete(
+            system_prompt=_system_prompt(observation.observation_id, self._model),
+            user_content=observation.raw_content,
+            schema_name="proposals",
+            schema=_response_schema(observation.observation_id, self._model),
+            envelope_key="proposals",
+        )

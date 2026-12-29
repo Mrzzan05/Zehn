@@ -368,3 +368,27 @@ def test_every_failure_is_a_declared_provider_error(contract):
 
         with pytest.raises(ProviderError):
             contract.call(_provider(contract, server), "x")
+
+
+def test_optional_api_key_sends_bearer_header_and_never_leaks_on_error(contract):
+    with StubLLMServer() as server:
+        _answer(server, _empty_envelope(contract))
+        server.add_raw("unauthorized", status=401, content_type="text/plain")
+        provider = _provider(contract, server, api_key="sk-secret-token-999")
+
+        contract.call(provider, "x")
+        assert server.requests[0].headers["authorization"] == "Bearer sk-secret-token-999"
+
+        with pytest.raises(ProviderUnavailable) as caught:
+            contract.call(provider, "x")
+        assert "sk-secret-token-999" not in str(caught.value)
+
+
+def test_without_api_key_no_authorization_header_is_sent_and_blank_key_is_rejected(contract):
+    with pytest.raises(ValueError, match="api_key"):
+        contract.build(base_url="http://127.0.0.1:1/v1", model="m", api_key="   ")
+
+    with StubLLMServer() as server:
+        _answer(server, _empty_envelope(contract))
+        contract.call(_provider(contract, server), "x")
+        assert "authorization" not in server.requests[0].headers

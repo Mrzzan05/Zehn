@@ -255,6 +255,15 @@ def test_verbose_adds_the_raw_classification_output_and_the_default_does_not():
     assert re.search(r"^\s*raw classification output: .*works_at", _section(loud), re.M)
 
 
+def test_verbose_displays_classification_drop_details_and_quiet_omits_them():
+    _, quiet = _run("win", ScriptedProvider([]), ScriptedClassifier([_proposal("1", semantic_type="Goal", object_text=_OMIT)]))
+    _, loud = _run("win", ScriptedProvider([]), ScriptedClassifier([_proposal("2", semantic_type="Goal", object_text=_OMIT)]), verbose=True)
+
+    assert "drop SEMANTIC_RULE_VIOLATION: SemanticRejection" in _section(quiet)
+    assert "detail rule.object_required" not in _section(quiet)
+    assert "detail rule.object_required @ object_text:" in _section(loud)
+
+
 # --------------------------------------------------------------------------
 # The classifier is called on the persisted Observation, after Reality
 # --------------------------------------------------------------------------

@@ -283,3 +283,13 @@ def test_the_cli_is_the_composition_root_for_the_provider_and_holds_no_http():
     http_modules = ("urllib", "http", "socket", "ssl", "requests", "httpx", "aiohttp")
     offenders = {m for m in imported if any(m == h or m.startswith(h + ".") for h in http_modules)}
     assert offenders == set()
+
+
+def test_api_key_flag_requires_model_and_reaches_the_provider(recording_provider):
+    rc_bad, out_bad = _main(["Sara works at Acme", "--api-key", "sk-123"])
+    assert rc_bad == 2
+    assert "--api-key" in out_bad and "--model" in out_bad
+
+    rc_ok, _ = _main(["Sara works at Acme", "--model", "m", "--api-key", "sk-123"])
+    assert rc_ok == 0
+    assert recording_provider.instances[0].kwargs["api_key"] == "sk-123"

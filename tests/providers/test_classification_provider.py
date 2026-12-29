@@ -473,6 +473,11 @@ def test_the_classification_package_depends_on_nothing_of_the_reality_path():
 def test_the_classification_adapter_imports_nothing_of_the_reality_path():
     path = REALITY_DIR / "providers" / "classification.py"
 
-    bad = sorted(m for m in _imported_modules(path) if _matches(m, REALITY_PATH_MODULES))
+    # The neutral HTTP transport is allowed; it imports only reality.provider_errors
+    # (pinned in test_openai_compatible.py).
+    bad = sorted(
+        m for m in _imported_modules(path)
+        if _matches(m, REALITY_PATH_MODULES) and m != "reality.providers._transport"
+    )
 
     assert bad == []

@@ -528,6 +528,7 @@ def test_provider_errors_are_declared_failures_of_the_neutral_taxonomy():
 # may import. A new provider module therefore needs a deliberate decision, not a default.
 ALLOWED_REALITY_IMPORTS = {
     "__init__.py": set(),
+    "_transport.py": {"reality.provider_errors"},
     "openai_compatible.py": {"reality.provider_errors", "reality.schemas", "reality.vocabulary"},
     "classification.py": {"reality.provider_errors", "reality.classification.schemas"},
 }
@@ -537,6 +538,7 @@ def test_the_providers_package_exists_and_is_only_an_adapter():
     files = sorted(p.name for p in PROVIDERS_DIR.glob("*.py"))
 
     assert "__init__.py" in files
+    assert "_transport.py" in files
     assert "openai_compatible.py" in files
     assert "classification.py" in files
 
@@ -554,8 +556,17 @@ def test_every_provider_module_is_listed_and_imports_only_what_its_entry_allows(
 
 
 def test_the_two_providers_do_not_import_each_other():
+    # Both providers may depend on the neutral shared transport, but never on each other,
+    # and _transport itself must never import any provider.
+    allowed_peer_imports = {
+        "__init__.py": set(),
+        "_transport.py": set(),
+        "openai_compatible.py": {"reality.providers._transport"},
+        "classification.py": {"reality.providers._transport"},
+    }
     for path in PROVIDERS_DIR.rglob("*.py"):
-        assert not {m for m in _imported_modules(path) if m.startswith("reality.providers")}, path.name
+        provider_imports = {m for m in _imported_modules(path) if m.startswith("reality.providers")}
+        assert provider_imports <= allowed_peer_imports[path.name], path.name
 
 
 def test_nothing_in_the_core_knows_http_or_the_providers_package():

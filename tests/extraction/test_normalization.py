@@ -144,3 +144,47 @@ class TestStructuralMapping:
         assert all(d.observation_id is None for d in result.dropped)
         # A provider-supplied key is only ever data inside the projection.
         assert result.dropped[2].payload_projection == {"observation_id": 5}
+
+
+class TestNormalizationResourceSafety:
+    def test_dag_bomb_and_cyclic_fragment_are_bounded_without_blowing_up(self):
+        dag: list = []
+        for _ in range(60):
+            dag = [dag, dag]
+        cyc: dict = {}
+        cyc["self"] = cyc
+
+        result = normalize([{"extra": dag}, {"extra": cyc}])
+
+        assert isinstance(result, NormalizationSuccess)
+        assert len(result.claims) == 0
+        assert len(result.dropped) == 2
+        for drop in result.dropped:
+            assert len(json.dumps(drop.payload_projection)) < 20_000
+
+    def test_non_finite_floats_and_huge_ints_become_json_safe_markers(self):
+        result = normalize([
+            {"extra": float("nan")},
+            {"extra": float("inf")},
+            {"extra": 10**5000},
+        ])
+
+        assert isinstance(result, NormalizationSuccess)
+        assert len(result.dropped) == 3
+        assert result.dropped[0].payload_projection["extra"] == {"non_finite_float": True}
+        assert result.dropped[1].payload_projection["extra"] == {"non_finite_float": True}
+        assert result.dropped[2].payload_projection["extra"] == {"int_out_of_range": True}
+        for drop in result.dropped:
+            # Strict JSON serialization (allow_nan=False) must succeed on every projection.
+            json.dumps(drop.payload_projection, allow_nan=False)
+
+    def test_huge_dict_fragment_is_bounded_at_normalization(self):
+        huge = {f"k{i}": i for i in range(100_000)}
+
+        result = normalize([huge])
+
+        assert isinstance(result, NormalizationSuccess)
+        assert len(result.dropped) == 1
+        proj = result.dropped[0].payload_projection
+        assert len(proj) == 65  # 64 entries + <truncated_items>
+        assert proj["<truncated_items>"] == 99_936
