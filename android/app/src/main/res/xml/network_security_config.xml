@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Zehn runs strictly on the user's local laptop over USB (adb reverse 127.0.0.1) or local LAN Wi-Fi -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

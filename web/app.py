@@ -39,6 +39,7 @@ from reality.projections import (
     build_graph_projection,
     build_timeline,
     detect_fragmentation_candidates,
+    normalize_entity_label,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -50,8 +51,10 @@ app = FastAPI(
         "Read-only visualization & live demonstration UI over Zehn's Reality "
         "Projections and shared runtime. Not part of the Reality Engine."
     ),
-    version="0.4.0",
+    version="0.5.0",
 )
+
+DEFAULT_MODEL = "gemma3:4b"
 
 
 def _iso(dt: datetime) -> str:
@@ -202,6 +205,142 @@ def index() -> HTMLResponse:
     if not INDEX_HTML.exists():
         raise HTTPException(status_code=500, detail="index.html is missing")
     return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"))
+
+
+@app.get("/api/health")
+def api_health() -> dict[str, Any]:
+    """Read-only server health and client capability discovery endpoint."""
+    db.initialize_database()
+    snap = get_reality_snapshot()
+    return {
+        "status": "ok",
+        "service": "zehn-api",
+        "api_version": app.version,
+        "core_tag": "v1.0-thesis",
+        "default_model": DEFAULT_MODEL,
+        "voice_enabled": False,
+        "counts": {
+            "observations": len(snap.observations),
+            "assertions": len(snap.assertions),
+            "entities": len(snap.entities),
+            "relationships": len(snap.relationships),
+        },
+    }
+
+
+@app.get("/api/search")
+def api_search(q: str = "") -> dict[str, Any]:
+    """
+    Pure read-only bilingual search across RealitySnapshot projections.
+    Uses ``normalize_entity_label`` so Persian/Arabic variants (ي/ی, ك/ک, ZWNJ)
+    and casing match transparently without mutating Reality.
+    """
+    needle = normalize_entity_label(q)
+    if not needle:
+        return {
+            "query": q,
+            "entities": [],
+            "relationships": [],
+            "observations": [],
+        }
+
+    db.initialize_database()
+    snap = get_reality_snapshot()
+    profiles = build_all_entity_profiles(snap)
+    graph = build_graph_projection(snap)
+    timeline = build_timeline(snap)
+    ent_names = {n.id: n.name for n in graph.nodes}
+
+    matched_entities: list[dict[str, Any]] = []
+    for prof in profiles:
+        matched_in: list[str] = []
+        if needle in normalize_entity_label(prof.entity.name):
+            matched_in.append("name")
+        if needle in normalize_entity_label(prof.entity.entity_type):
+            matched_in.append("type")
+        for attr in prof.attributes:
+            if needle in normalize_entity_label(attr.key) or needle in normalize_entity_label(
+                str(attr.current_value or "")
+            ):
+                matched_in.append(f"attribute:{attr.key}")
+        if matched_in:
+            matched_entities.append(
+                {
+                    "id": prof.entity.id,
+                    "name": prof.entity.name,
+                    "entity_type": prof.entity.entity_type,
+                    "attributes": dict(prof.entity.attributes),
+                    "outgoing_count": len(prof.outgoing),
+                    "incoming_count": len(prof.incoming),
+                    "supporting_observations_count": len(prof.supporting_observation_ids),
+                    "matched_in": matched_in,
+                }
+            )
+
+    matched_relationships: list[dict[str, Any]] = []
+    for edge in graph.edges:
+        src_name = ent_names.get(edge.source_id, "")
+        tgt_name = ent_names.get(edge.target_id, "")
+        if (
+            needle in normalize_entity_label(edge.relation_type)
+            or needle in normalize_entity_label(src_name)
+            or needle in normalize_entity_label(tgt_name)
+            or needle in normalize_entity_label(edge.observation_text)
+        ):
+            matched_relationships.append(
+                {
+                    "relationship_id": edge.relationship_id,
+                    "source_entity_id": edge.source_id,
+                    "source_entity_name": src_name,
+                    "relation_type": edge.relation_type,
+                    "target_entity_id": edge.target_id,
+                    "target_entity_name": tgt_name,
+                    "assertion_id": edge.assertion_id,
+                    "observation_id": edge.observation_id,
+                    "observation_text": edge.observation_text,
+                }
+            )
+
+    matched_observations: list[dict[str, Any]] = []
+    for entry in timeline:
+        hit = needle in normalize_entity_label(entry.observation.raw_text)
+        if not hit:
+            for a in entry.assertions:
+                if (
+                    needle in normalize_entity_label(a.subject)
+                    or needle in normalize_entity_label(a.predicate)
+                    or needle in normalize_entity_label(a.object)
+                ):
+                    hit = True
+                    break
+        if hit:
+            matched_observations.append(
+                {
+                    "id": entry.observation.id,
+                    "raw_text": entry.observation.raw_text,
+                    "created_at": _iso(entry.observation.created_at),
+                    "assertions": [
+                        {
+                            "id": a.id,
+                            "assertion_type": a.assertion_type,
+                            "subject": a.subject,
+                            "subject_type": a.subject_type,
+                            "predicate": a.predicate,
+                            "object": a.object,
+                            "object_type": a.object_type,
+                            "created_at": _iso(a.created_at),
+                        }
+                        for a in entry.assertions
+                    ],
+                }
+            )
+
+    return {
+        "query": q,
+        "entities": matched_entities,
+        "relationships": matched_relationships,
+        "observations": matched_observations,
+    }
 
 
 @app.get("/api/snapshot")

@@ -36,3 +36,15 @@ dist/
 
 # Logs
 *.log
+
+# Android client build & local SDK config
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/captures/
+android/.cxx/
+android/.kotlin/

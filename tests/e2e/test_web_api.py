@@ -135,3 +135,40 @@ def test_web_app_is_strictly_a_thin_presentation_layer():
         m for m in imported if any(m == f or m.startswith(f + ".") for f in forbidden)
     )
     assert offenders == []
+
+
+def test_health_and_bilingual_read_only_search():
+    client = TestClient(app)
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    hbody = health.json()
+    assert hbody["status"] == "ok"
+    assert hbody["core_tag"] == "v1.0-thesis"
+    assert hbody["default_model"] == "gemma3:4b"
+    assert hbody["voice_enabled"] is False
+    assert hbody["counts"]["observations"] == 0
+
+    # Empty search returns empty lists cleanly.
+    empty = client.get("/api/search?q=   ")
+    assert empty.status_code == 200
+    assert empty.json()["entities"] == []
+    assert empty.json()["relationships"] == []
+    assert empty.json()["observations"] == []
+
+    # Seed bilingual showcase and test EN + Persian Arabic-variant search.
+    client.post("/api/demo/seed?reset=true")
+
+    en = client.get("/api/search?q=focused")
+    assert en.status_code == 200
+    en_body = en.json()
+    assert any(e["name"] == "Mehrsan" for e in en_body["entities"])
+    assert any("focused" in o["raw_text"] for o in en_body["observations"])
+
+    # Search using Arabic Kaf/Yeh (\u0643 / \u064a) to verify normalized Persian matching.
+    fa = client.get("/api/search", params={"q": "شر\u0643ت"})
+    assert fa.status_code == 200
+    fa_body = fa.json()
+    assert any(e["name"] == "شرکت آکمه" for e in fa_body["entities"])
+    assert any(r["relation_type"] == "works_at" for r in fa_body["relationships"])
+    assert len(fa_body["observations"]) >= 1

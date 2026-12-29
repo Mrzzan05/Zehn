@@ -1,0 +1,122 @@
+package com.zehn.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class ZehnApiException(
+    message: String,
+    val statusCode: Int? = null,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+class ZehnApiClient(
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+) {
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun getHealth(serverUrl: String): HealthResponse =
+        get("${normalizeServerUrl(serverUrl)}/api/health")
+
+    suspend fun getSnapshot(serverUrl: String): SnapshotResponse =
+        get("${normalizeServerUrl(serverUrl)}/api/snapshot")
+
+    suspend fun getEntityProfile(serverUrl: String, entityId: Int): EntityProfileDto =
+        get("${normalizeServerUrl(serverUrl)}/api/entities/$entityId")
+
+    suspend fun getTrace(serverUrl: String, relationshipId: Int): TraceResponse =
+        get("${normalizeServerUrl(serverUrl)}/api/trace/$relationshipId")
+
+    suspend fun search(serverUrl: String, query: String): SearchResponse {
+        val base = normalizeServerUrl(serverUrl)
+        val url = "$base/api/search".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("q", query)
+            ?.build()
+            ?: throw ZehnApiException("Invalid server URL: $serverUrl")
+        return get(url.toString())
+    }
+
+    suspend fun ingest(serverUrl: String, request: IngestRequestDto): IngestResponse {
+        val bodyStr = json.encodeToString(request)
+        return postJson("${normalizeServerUrl(serverUrl)}/api/ingest", bodyStr)
+    }
+
+    suspend fun seedDemo(serverUrl: String, reset: Boolean = true): SnapshotResponse {
+        return postJson("${normalizeServerUrl(serverUrl)}/api/demo/seed?reset=$reset", "{}")
+    }
+
+    private suspend inline fun <reified T> get(url: String): T = withContext(Dispatchers.IO) {
+        val request = try {
+            Request.Builder().url(url).get().build()
+        } catch (e: IllegalArgumentException) {
+            throw ZehnApiException("Invalid URL: $url", cause = e)
+        }
+        executeAndDecode(request)
+    }
+
+    private suspend inline fun <reified T> postJson(url: String, payload: String): T =
+        withContext(Dispatchers.IO) {
+            val request = try {
+                Request.Builder()
+                    .url(url)
+                    .post(payload.toRequestBody(jsonMediaType))
+                    .build()
+            } catch (e: IllegalArgumentException) {
+                throw ZehnApiException("Invalid URL: $url", cause = e)
+            }
+            executeAndDecode(request)
+        }
+
+    private inline fun <reified T> executeAndDecode(request: Request): T {
+        val response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw ZehnApiException(
+                "Cannot reach Zehn server (${e.message ?: "network error"})",
+                cause = e,
+            )
+        }
+        response.use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw ZehnApiException(
+                    "HTTP ${res.code}: ${raw.take(240).ifBlank { res.message }}",
+                    statusCode = res.code,
+                )
+            }
+            return try {
+                json.decodeFromString<T>(raw)
+            } catch (e: Exception) {
+                throw ZehnApiException(
+                    "Unexpected JSON response: ${e.message}",
+                    statusCode = res.code,
+                    cause = e,
+                )
+            }
+        }
+    }
+
+    companion object {
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(190, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+}

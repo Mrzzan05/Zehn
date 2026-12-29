@@ -1,0 +1,238 @@
+package com.zehn.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zehn.app.ui.ConnectionState
+import com.zehn.app.ui.MainTab
+import com.zehn.app.ui.TimelineSubTab
+import com.zehn.app.ui.ZehnViewModel
+import com.zehn.app.ui.components.ProvenanceSheet
+import com.zehn.app.ui.components.SettingsDialog
+import com.zehn.app.ui.screens.EntityProfileScreen
+import com.zehn.app.ui.screens.HomeScreen
+import com.zehn.app.ui.screens.RealityScreen
+import com.zehn.app.ui.screens.SearchScreen
+import com.zehn.app.ui.screens.TimelineAuditScreen
+import com.zehn.app.ui.theme.ZehnColors
+import com.zehn.app.ui.theme.ZehnTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            ZehnTheme {
+                ZehnApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ZehnApp(vm: ZehnViewModel = viewModel()) {
+    val ui by vm.ui.collectAsState()
+
+    BackHandler(enabled = ui.currentEntityId != null || ui.activeTab != MainTab.HOME || ui.activeTrace != null || ui.showSettings) {
+        vm.navigateBack()
+    }
+
+    Scaffold(
+        containerColor = ZehnColors.Background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = ZehnColors.Background,
+                    titleContentColor = ZehnColors.TextPrimary,
+                ),
+                title = {
+                    Column(modifier = Modifier.clickable { vm.setSettingsVisible(true) }) {
+                        Text("Zehn", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val dotColor = when (ui.connectionState) {
+                                ConnectionState.CONNECTED -> ZehnColors.AccentEmerald
+                                ConnectionState.CONNECTING -> ZehnColors.AccentAmber
+                                ConnectionState.OFFLINE -> ZehnColors.AccentCoral
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                text = when (ui.connectionState) {
+                                    ConnectionState.CONNECTED -> "${ui.settings.serverUrl} · ${ui.settings.model}"
+                                    ConnectionState.CONNECTING -> "Connecting…"
+                                    ConnectionState.OFFLINE -> "Offline · Tap to configure"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZehnColors.TextSecondary,
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { vm.refreshAll() }) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            tint = ZehnColors.TextSecondary,
+                        )
+                    }
+                    IconButton(onClick = { vm.setSettingsVisible(true) }) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = ZehnColors.TextSecondary,
+                        )
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = ZehnColors.Surface) {
+                NavigationBarItem(
+                    selected = ui.activeTab == MainTab.HOME && ui.currentEntityId == null,
+                    onClick = { vm.selectTab(MainTab.HOME) },
+                    icon = { Icon(Icons.Rounded.Home, contentDescription = "Home") },
+                    label = { Text("Home") },
+                )
+                NavigationBarItem(
+                    selected = ui.activeTab == MainTab.REALITY && ui.currentEntityId == null,
+                    onClick = { vm.selectTab(MainTab.REALITY) },
+                    icon = { Icon(Icons.Rounded.AccountTree, contentDescription = "Reality") },
+                    label = { Text("Reality") },
+                )
+                NavigationBarItem(
+                    selected = ui.activeTab == MainTab.TIMELINE && ui.currentEntityId == null,
+                    onClick = { vm.selectTab(MainTab.TIMELINE) },
+                    icon = { Icon(Icons.Rounded.History, contentDescription = "Timeline") },
+                    label = { Text("Timeline") },
+                )
+                NavigationBarItem(
+                    selected = ui.activeTab == MainTab.SEARCH && ui.currentEntityId == null,
+                    onClick = { vm.selectTab(MainTab.SEARCH) },
+                    icon = { Icon(Icons.Rounded.Search, contentDescription = "Search") },
+                    label = { Text("Search") },
+                )
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (ui.currentEntityId != null) {
+                EntityProfileScreen(
+                    profile = ui.activeProfile,
+                    isLoading = ui.isLoadingProfile,
+                    snapshot = ui.snapshot,
+                    onBack = { vm.navigateBack() },
+                    onOpenEntity = { vm.openEntity(it) },
+                    onOpenTrace = { vm.openTrace(it) },
+                )
+            } else {
+                when (ui.activeTab) {
+                    MainTab.HOME -> HomeScreen(
+                        ui = ui,
+                        onDraftChanged = vm::updateDraftText,
+                        onSendDraft = vm::ingestDraft,
+                        onRecordTapped = vm::onRecordTapped,
+                        onDismissVoiceNotice = vm::dismissVoiceNotice,
+                        onDismissLastIngest = vm::dismissLastIngest,
+                        onOpenCategory = vm::openRealityCategory,
+                        onOpenEntityById = vm::openEntity,
+                        onOpenEntityByName = vm::openEntityByName,
+                        onOpenSearch = { vm.selectTab(MainTab.SEARCH) },
+                    )
+
+                    MainTab.REALITY -> RealityScreen(
+                        ui = ui,
+                        onSubTabSelected = vm::setRealitySubTab,
+                        onCategorySelected = vm::setCategoryFilter,
+                        onOpenEntity = vm::openEntity,
+                        onOpenTrace = vm::openTrace,
+                        onOpenFragmentationTab = {
+                            vm.setTimelineSubTab(TimelineSubTab.FRAGMENTATION)
+                            vm.selectTab(MainTab.TIMELINE)
+                        },
+                    )
+
+                    MainTab.TIMELINE -> TimelineAuditScreen(
+                        ui = ui,
+                        onSubTabSelected = vm::setTimelineSubTab,
+                        onOpenEntityById = vm::openEntity,
+                        onOpenEntityByName = vm::openEntityByName,
+                    )
+
+                    MainTab.SEARCH -> SearchScreen(
+                        ui = ui,
+                        onQueryChanged = vm::updateSearchQuery,
+                        onOpenEntity = vm::openEntity,
+                        onOpenTrace = vm::openTrace,
+                    )
+                }
+            }
+        }
+    }
+
+    ui.activeTrace?.let { trace ->
+        ProvenanceSheet(
+            trace = trace,
+            onDismiss = vm::closeTrace,
+            onOpenEntity = vm::openEntity,
+        )
+    }
+
+    if (ui.showSettings) {
+        SettingsDialog(
+            current = ui.settings,
+            onDismiss = { vm.setSettingsVisible(false) },
+            onSave = vm::saveSettings,
+            onSeedDemo = vm::seedBilingualDemo,
+        )
+    }
+}

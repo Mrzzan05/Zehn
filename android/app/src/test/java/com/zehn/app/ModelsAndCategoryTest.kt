@@ -1,0 +1,236 @@
+package com.zehn.app
+
+import com.zehn.app.data.EntityCategory
+import com.zehn.app.data.HealthResponse
+import com.zehn.app.data.IngestRequestDto
+import com.zehn.app.data.IngestResponse
+import com.zehn.app.data.SnapshotResponse
+import com.zehn.app.data.TraceResponse
+import com.zehn.app.data.displayString
+import com.zehn.app.data.localSearchSnapshot
+import com.zehn.app.data.normalizeBilingualQuery
+import com.zehn.app.data.normalizeServerUrl
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelsAndCategoryTest {
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    @Test
+    fun entityCategoryMappingCoversCommonTypesAndPreservesUnknownAsOther() {
+        assertEquals(EntityCategory.PEOPLE, EntityCategory.fromEntityType("Person"))
+        assertEquals(EntityCategory.PLACES_ORGS, EntityCategory.fromEntityType("University"))
+        assertEquals(EntityCategory.PLACES_ORGS, EntityCategory.fromEntityType("Company"))
+        assertEquals(EntityCategory.PROJECTS_TOPICS, EntityCategory.fromEntityType("Course"))
+        assertEquals(EntityCategory.PROJECTS_TOPICS, EntityCategory.fromEntityType("Project"))
+        assertEquals(EntityCategory.EVENTS, EntityCategory.fromEntityType("Meeting"))
+        assertEquals(EntityCategory.OTHER, EntityCategory.fromEntityType("Spacecraft"))
+    }
+
+    @Test
+    fun normalizeServerUrlHandlesBareHostAndTrailingSlash() {
+        assertEquals("http://127.0.0.1:8000", normalizeServerUrl("127.0.0.1:8000/"))
+        assertEquals("http://192.168.1.12:8000", normalizeServerUrl("http://192.168.1.12:8000///"))
+        assertEquals("http://127.0.0.1:8000", normalizeServerUrl("   "))
+    }
+
+    @Test
+    fun bilingualNormalizationMatchesPersianAndArabicVariants() {
+        val a = normalizeBilingualQuery("شرکت\u200cآکمه")
+        val b = normalizeBilingualQuery("شر\u0643ت آ\u0643مه")
+        assertEquals("شرکت آکمه", a)
+        assertEquals(a, b)
+    }
+
+    @Test
+    fun deserializesRealSnapshotAndRunsOfflineBilingualSearch() {
+        val raw = """
+            {
+              "counts": {
+                "observations": 2,
+                "assertions": 3,
+                "entities": 3,
+                "relationships": 1,
+                "audit_drops": 1,
+                "fragmentation_clusters": 1
+              },
+              "graph": {
+                "nodes": [
+                  {"id": 1, "name": "Mehrsan", "entity_type": "Person", "attributes": {"mood": "focused"}, "in_degree": 0, "out_degree": 1},
+                  {"id": 2, "name": "شرکت آکمه", "entity_type": "Company", "attributes": {}, "in_degree": 1, "out_degree": 0}
+                ],
+                "edges": [
+                  {
+                    "relationship_id": 1,
+                    "source_id": 1,
+                    "target_id": 2,
+                    "relation_type": "works_at",
+                    "assertion_id": 1,
+                    "observation_id": 1,
+                    "observation_text": "مهرسان در شرکت آکمه کار می‌کند."
+                  }
+                ]
+              },
+              "profiles": [
+                {
+                  "entity": {"id": 1, "name": "Mehrsan", "entity_type": "Person", "attributes": {"mood": "focused"}, "created_at": "2026-12-28T10:15:29+00:00", "updated_at": "2026-12-28T10:15:29+00:00"},
+                  "attributes": [
+                    {
+                      "key": "mood",
+                      "current_value": "focused",
+                      "latest_assertion_id": 3,
+                      "latest_observation_id": 2,
+                      "latest_observation_text": "Mehrsan is focused.",
+                      "history": [
+                        {"assertion_id": 2, "observation_id": 1, "observation_text": "Mehrsan is happy.", "value": "happy", "asserted_at": "2026-12-28T10:15:29+00:00"},
+                        {"assertion_id": 3, "observation_id": 2, "observation_text": "Mehrsan is focused.", "value": "focused", "asserted_at": "2026-12-28T10:16:29+00:00"}
+                      ]
+                    }
+                  ],
+                  "outgoing": [
+                    {
+                      "relationship_id": 1,
+                      "relation_type": "works_at",
+                      "source_entity_id": 1,
+                      "source_entity_name": "Mehrsan",
+                      "target_entity_id": 2,
+                      "target_entity_name": "شرکت آکمه",
+                      "assertion_id": 1,
+                      "observation_id": 1,
+                      "observation_text": "مهرسان در شرکت آکمه کار می‌کند.",
+                      "created_at": "2026-12-28T10:15:29+00:00"
+                    }
+                  ],
+                  "incoming": [],
+                  "supporting_observation_ids": [1, 2]
+                },
+                {
+                  "entity": {"id": 2, "name": "شرکت آکمه", "entity_type": "Company", "attributes": {}, "created_at": "2026-12-28T10:15:29+00:00", "updated_at": "2026-12-28T10:15:29+00:00"},
+                  "attributes": [],
+                  "outgoing": [],
+                  "incoming": [],
+                  "supporting_observation_ids": [1]
+                }
+              ],
+              "timeline": [
+                {
+                  "observation": {"id": 1, "raw_text": "مهرسان در شرکت آکمه کار می‌کند.", "created_at": "2026-12-28T10:15:29+00:00"},
+                  "assertions": [
+                    {"id": 1, "assertion_type": "relationship", "subject": "Mehrsan", "subject_type": "Person", "predicate": "works_at", "object": "شرکت آکمه", "object_type": "Company", "created_at": "2026-12-28T10:15:29+00:00"}
+                  ]
+                }
+              ],
+              "fragmentation": [
+                {"entity_type": "Person", "entity_ids": [1, 10], "names": ["Mehrsan", "mehrsan"], "normalized_key": "mehrsan"}
+              ],
+              "audit": {
+                "total_drops": 1,
+                "records": [
+                  {
+                    "id": 1,
+                    "recorded_at": "2026-12-28T10:15:29+00:00",
+                    "observation_id": 1,
+                    "stage": "normalization",
+                    "reason_preview": "Fragment is not a dictionary.",
+                    "reason_truncated": false,
+                    "reason_hash": "abc",
+                    "payload_preview": "{\"value\":\"bad\"}",
+                    "payload_truncated": false,
+                    "payload_hash": "def",
+                    "snapshot_version": 1
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val snap = json.decodeFromString<SnapshotResponse>(raw)
+        assertEquals(2, snap.counts.observations)
+        assertEquals(1, snap.audit.records.size)
+        assertEquals("focused", snap.profiles.first().attributes.first().currentValue.displayString())
+        assertEquals(2, snap.profiles.first().attributes.first().history.size)
+
+        val searchFa = localSearchSnapshot(snap, "شر\u0643ت")
+        assertTrue(searchFa.entities.any { it.name == "شرکت آکمه" })
+        assertEquals(1, searchFa.relationships.size)
+        assertEquals(1, searchFa.observations.size)
+    }
+
+    @Test
+    fun deserializesHealthTraceAndIsolatedClassificationSideBranch() {
+        val health = json.decodeFromString<HealthResponse>(
+            """{"status":"ok","service":"zehn-api","api_version":"0.5.0","core_tag":"v1.0-thesis","default_model":"gemma3:4b","voice_enabled":false,"counts":{"observations":4,"assertions":5,"entities":4,"relationships":3}}""",
+        )
+        assertEquals("ok", health.status)
+        assertFalse(health.voiceEnabled)
+
+        val ingest = json.decodeFromString<IngestResponse>(
+            """
+            {
+              "reality": {
+                "status": "ok",
+                "error": null,
+                "observation": {"id": 1, "raw_text": "Sara works at Acme", "created_at": "2026-12-28T10:00:00+00:00"},
+                "outcomes": [
+                  {"assertion_id": 1, "assertion_type": "relationship", "subject": "Sara", "subject_type": "Person", "predicate": "works_at", "object": "Acme", "object_type": "Company", "subject_entity_id": 1, "object_entity_id": 2, "relationship_id": 1}
+                ],
+                "normalization_drops": 0,
+                "validation_drops": 0,
+                "provider_attempts": 1
+              },
+              "classification_side_branch": {
+                "status": "ok",
+                "isolated": true,
+                "stored": false,
+                "error_type": null,
+                "accepted": [
+                  {"semantic_type": "Fact", "subject": "Sara", "predicate": "works_at", "object_text": "Acme", "confidence": 0.92, "derivation_type": "explicit", "engine": "gemma3:4b", "temporal_markers": []}
+                ],
+                "dropped": []
+              },
+              "snapshot": {}
+            }
+            """.trimIndent(),
+        )
+        assertEquals("ok", ingest.reality.status)
+        assertTrue(ingest.classificationSideBranch!!.isolated)
+        assertFalse(ingest.classificationSideBranch!!.stored)
+        assertEquals(0.92, ingest.classificationSideBranch!!.accepted.first().confidence!!, 0.001)
+
+        val trace = json.decodeFromString<TraceResponse>(
+            """
+            {
+              "relationship": {"id": 1, "source_entity_id": 1, "target_entity_id": 2, "relation_type": "works_at", "assertion_id": 1, "created_at": "2026-12-28T10:00:00+00:00"},
+              "assertion": {"id": 1, "observation_id": 1, "assertion_type": "relationship", "subject": "Sara", "subject_type": "Person", "predicate": "works_at", "object": "Acme", "object_type": "Company", "metadata": null, "created_at": "2026-12-28T10:00:00+00:00"},
+              "observation": {"id": 1, "raw_text": "Sara works at Acme", "created_at": "2026-12-28T10:00:00+00:00"}
+            }
+            """.trimIndent(),
+        )
+        assertEquals("Sara works at Acme", trace.observation.rawText)
+    }
+
+    @Test
+    fun ingestRequestAlwaysSerializesDefaultModelAndModeFields() {
+        val req = IngestRequestDto(
+            text = "متین یکی از دوستای صمیمی من هستش",
+            mode = "llm",
+            model = "gemma3:4b",
+            baseUrl = "http://127.0.0.1:11434/v1",
+            classify = false,
+        )
+        val encoded = json.encodeToString(req)
+        assertTrue(encoded.contains("\"model\":\"gemma3:4b\""))
+        assertTrue(encoded.contains("\"mode\":\"llm\""))
+        assertTrue(encoded.contains("\"base_url\":\"http://127.0.0.1:11434/v1\""))
+        assertTrue(encoded.contains("\"classify\":false"))
+    }
+}
