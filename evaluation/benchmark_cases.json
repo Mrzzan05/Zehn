@@ -1,0 +1,346 @@
+[
+  {
+    "id": "en_rel_01",
+    "language": "en",
+    "category": "simple_relationship",
+    "sequence_group": "en_sara_journey",
+    "text": "Sara works at Acme.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "relationship",
+        "subject_terms": ["sara"],
+        "predicate_terms": ["work", "employ"],
+        "object_terms": ["acme"]
+      }
+    ],
+    "expected_semantic_types": ["Fact"]
+  },
+  {
+    "id": "en_attr_01",
+    "language": "en",
+    "category": "attribute_evolution",
+    "sequence_group": "en_sara_journey",
+    "text": "Sara is happy today.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["sara"],
+        "predicate_terms": ["mood", "feel", "emotion", "state", "is"],
+        "object_terms": ["happy"]
+      }
+    ],
+    "expected_semantic_types": ["Fact", "Belief"]
+  },
+  {
+    "id": "en_attr_02",
+    "language": "en",
+    "category": "attribute_evolution",
+    "sequence_group": "en_sara_journey",
+    "text": "Sara is sad because the deployment failed.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 3,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["sara"],
+        "predicate_terms": ["mood", "feel", "emotion", "state", "is"],
+        "object_terms": ["sad"]
+      }
+    ],
+    "expected_semantic_types": ["Fact", "Belief", "Memory"]
+  },
+  {
+    "id": "en_multi_01",
+    "language": "en",
+    "category": "multi_claim",
+    "sequence_group": null,
+    "text": "Mehrsan studies at Urmia University and enjoys artificial intelligence.",
+    "expected_min_claims": 2,
+    "expected_max_claims": 3,
+    "expected_claims": [
+      {
+        "assertion_type": "relationship",
+        "subject_terms": ["mehrsan"],
+        "predicate_terms": ["stud", "attend", "student"],
+        "object_terms": ["urmia"]
+      },
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["mehrsan"],
+        "predicate_terms": ["enjoy", "like", "interest", "hobby"],
+        "object_terms": ["artificial intelligence", "ai"]
+      }
+    ],
+    "expected_semantic_types": ["Fact", "Preference"]
+  },
+  {
+    "id": "en_reuse_01",
+    "language": "en",
+    "category": "entity_reuse",
+    "sequence_group": "en_sara_journey",
+    "text": "Sara lives in Tehran.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "relationship",
+        "subject_terms": ["sara"],
+        "predicate_terms": ["live", "reside", "location", "city"],
+        "object_terms": ["tehran"]
+      }
+    ],
+    "expected_semantic_types": ["Fact"]
+  },
+  {
+    "id": "en_goal_01",
+    "language": "en",
+    "category": "epistemic_goal",
+    "sequence_group": null,
+    "text": "Ali wants to finish his thesis before July.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["ali"],
+        "predicate_terms": ["goal", "want", "plan", "finish", "deadline"],
+        "object_terms": ["thesis"]
+      }
+    ],
+    "expected_semantic_types": ["Goal", "Commitment"]
+  },
+  {
+    "id": "en_pref_01",
+    "language": "en",
+    "category": "epistemic_preference",
+    "sequence_group": null,
+    "text": "Reza prefers dark coffee over tea.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["reza"],
+        "predicate_terms": ["prefer", "like", "drink"],
+        "object_terms": ["coffee"]
+      }
+    ],
+    "expected_semantic_types": ["Preference", "Fact"]
+  },
+  {
+    "id": "en_commit_01",
+    "language": "en",
+    "category": "epistemic_commitment",
+    "sequence_group": null,
+    "text": "Neda promised to review the database schema tomorrow.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["neda"],
+        "predicate_terms": ["promis", "commit", "review", "task"],
+        "object_terms": ["database", "schema"]
+      }
+    ],
+    "expected_semantic_types": ["Commitment", "Goal"]
+  },
+  {
+    "id": "en_zero_01",
+    "language": "en",
+    "category": "zero_signal",
+    "sequence_group": null,
+    "text": "Hello! How are you doing today?",
+    "expected_min_claims": 0,
+    "expected_max_claims": 0,
+    "expected_claims": [],
+    "expected_semantic_types": []
+  },
+  {
+    "id": "en_zero_02",
+    "language": "en",
+    "category": "zero_signal",
+    "sequence_group": null,
+    "text": "Could you please explain what time the meeting might start?",
+    "expected_min_claims": 0,
+    "expected_max_claims": 0,
+    "expected_claims": [],
+    "expected_semantic_types": []
+  },
+  {
+    "id": "fa_rel_01",
+    "language": "fa",
+    "category": "simple_relationship",
+    "sequence_group": "fa_sara_journey",
+    "text": "سارا در شرکت آکمه کار می‌کند.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "relationship",
+        "subject_terms": ["سارا", "sara"],
+        "predicate_terms": ["work", "کار", "employ"],
+        "object_terms": ["آکمه", "acme"]
+      }
+    ],
+    "expected_semantic_types": ["Fact"]
+  },
+  {
+    "id": "fa_attr_01",
+    "language": "fa",
+    "category": "attribute_evolution",
+    "sequence_group": "fa_sara_journey",
+    "text": "سارا امروز بسیار خوشحال است.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["سارا", "sara"],
+        "predicate_terms": ["mood", "feel", "emotion", "state", "حال", "احساس"],
+        "object_terms": ["خوشحال", "happy"]
+      }
+    ],
+    "expected_semantic_types": ["Fact", "Belief"]
+  },
+  {
+    "id": "fa_attr_02",
+    "language": "fa",
+    "category": "attribute_evolution",
+    "sequence_group": "fa_sara_journey",
+    "text": "سارا به خاطر تاخیر پروژه نگران است.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 3,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["سارا", "sara"],
+        "predicate_terms": ["mood", "feel", "emotion", "state", "حال", "احساس", "worr"],
+        "object_terms": ["نگران", "worr", "anxious"]
+      }
+    ],
+    "expected_semantic_types": ["Fact", "Belief"]
+  },
+  {
+    "id": "fa_multi_01",
+    "language": "fa",
+    "category": "multi_claim",
+    "sequence_group": null,
+    "text": "مهرسان در دانشگاه ارومیه تحصیل می‌کند و به هوش مصنوعی علاقه دارد.",
+    "expected_min_claims": 2,
+    "expected_max_claims": 3,
+    "expected_claims": [
+      {
+        "assertion_type": "relationship",
+        "subject_terms": ["مهرسان", "mehrsan"],
+        "predicate_terms": ["stud", "تحصیل", "attend"],
+        "object_terms": ["ارومیه", "urmia"]
+      },
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["مهرسان", "mehrsan"],
+        "predicate_terms": ["like", "interest", "علاقه", "enjoy"],
+        "object_terms": ["هوش مصنوعی", "artificial intelligence", "ai"]
+      }
+    ],
+    "expected_semantic_types": ["Fact", "Preference"]
+  },
+  {
+    "id": "fa_reuse_01",
+    "language": "fa",
+    "category": "entity_reuse",
+    "sequence_group": "fa_sara_journey",
+    "text": "سارا در تهران زندگی می‌کند.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "relationship",
+        "subject_terms": ["سارا", "sara"],
+        "predicate_terms": ["live", "reside", "زندگی", "location"],
+        "object_terms": ["تهران", "tehran"]
+      }
+    ],
+    "expected_semantic_types": ["Fact"]
+  },
+  {
+    "id": "fa_goal_01",
+    "language": "fa",
+    "category": "epistemic_goal",
+    "sequence_group": null,
+    "text": "علی می‌خواهد تا آخر ترم پروژه ذهن را تمام کند.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["علی", "ali"],
+        "predicate_terms": ["goal", "want", "plan", "هدف", "finish"],
+        "object_terms": ["ذهن", "zehn", "پروژه"]
+      }
+    ],
+    "expected_semantic_types": ["Goal", "Commitment"]
+  },
+  {
+    "id": "fa_pref_01",
+    "language": "fa",
+    "category": "epistemic_preference",
+    "sequence_group": null,
+    "text": "رضا قهوه تلخ را به چای ترجیح می‌دهد.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["رضا", "reza"],
+        "predicate_terms": ["prefer", "ترجیح", "like"],
+        "object_terms": ["قهوه", "coffee"]
+      }
+    ],
+    "expected_semantic_types": ["Preference", "Fact"]
+  },
+  {
+    "id": "fa_commit_01",
+    "language": "fa",
+    "category": "epistemic_commitment",
+    "sequence_group": null,
+    "text": "ندا قول داد فردا مستندات پایگاه داده را بازبینی کند.",
+    "expected_min_claims": 1,
+    "expected_max_claims": 2,
+    "expected_claims": [
+      {
+        "assertion_type": "attribute",
+        "subject_terms": ["ندا", "neda"],
+        "predicate_terms": ["promis", "commit", "قول", "review", "تعهد"],
+        "object_terms": ["پایگاه داده", "مستندات", "database"]
+      }
+    ],
+    "expected_semantic_types": ["Commitment", "Goal"]
+  },
+  {
+    "id": "fa_zero_01",
+    "language": "fa",
+    "category": "zero_signal",
+    "sequence_group": null,
+    "text": "سلام! امروز حالت چطوره؟",
+    "expected_min_claims": 0,
+    "expected_max_claims": 0,
+    "expected_claims": [],
+    "expected_semantic_types": []
+  },
+  {
+    "id": "fa_zero_02",
+    "language": "fa",
+    "category": "zero_signal",
+    "sequence_group": null,
+    "text": "لطفاً بگو جلسه بعدی چه ساعتی ممکن است برگزار شود؟",
+    "expected_min_claims": 0,
+    "expected_max_claims": 0,
+    "expected_claims": [],
+    "expected_semantic_types": []
+  }
+]
