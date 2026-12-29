@@ -11,6 +11,7 @@ import com.zehn.app.data.displayString
 import com.zehn.app.data.localSearchSnapshot
 import com.zehn.app.data.normalizeBilingualQuery
 import com.zehn.app.data.normalizeServerUrl
+import com.zehn.app.ui.theme.toPersianDigits
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -268,5 +269,11 @@ class ModelsAndCategoryTest {
         assertEquals(1, parsed.total)
         assertEquals("gemini-2.5-flash", parsed.logs.first().model)
         assertEquals(842.5, parsed.logs.first().extractionMs!!, 0.01)
+    }
+
+    @Test
+    fun persianDigitsHelperFormatsUiNumbersCleanly() {
+        assertEquals("۱۴", 14.toPersianDigits())
+        assertEquals("۲۰۲۶-۱۲-۲۹ · ۱۳:۲۰", "2026-12-29 · 13:20".toPersianDigits())
     }
 }

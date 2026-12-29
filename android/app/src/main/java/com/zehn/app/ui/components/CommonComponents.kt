@@ -65,9 +65,22 @@ import com.zehn.app.data.ClientSettings
 import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.TraceResponse
 import com.zehn.app.ui.theme.ZehnColors
+import com.zehn.app.ui.theme.ZehnTheme
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+@Composable
+fun semanticCategoryColor(category: EntityCategory): Color {
+    val s = ZehnTheme.semantic
+    return when (category) {
+        EntityCategory.PEOPLE -> s.categoryPeople
+        EntityCategory.PLACES_ORGS -> s.categoryPlaces
+        EntityCategory.PROJECTS_TOPICS -> s.categoryProjects
+        EntityCategory.EVENTS -> s.categoryEvents
+        EntityCategory.OTHER -> s.categoryOther
+    }
+}
 
 fun categoryColor(category: EntityCategory): Color = when (category) {
     EntityCategory.PEOPLE -> ZehnColors.AccentSky

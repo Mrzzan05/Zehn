@@ -34,11 +34,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zehn.app.ui.ConnectionState
@@ -52,7 +55,6 @@ import com.zehn.app.ui.screens.HomeScreen
 import com.zehn.app.ui.screens.RealityScreen
 import com.zehn.app.ui.screens.SearchScreen
 import com.zehn.app.ui.screens.TimelineAuditScreen
-import com.zehn.app.ui.theme.ZehnColors
 import com.zehn.app.ui.theme.ZehnTheme
 
 class MainActivity : ComponentActivity() {
@@ -60,8 +62,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            ZehnTheme {
-                ZehnApp()
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                ZehnTheme {
+                    ZehnApp()
+                }
             }
         }
     }
@@ -77,24 +81,25 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
     }
 
     Scaffold(
-        containerColor = ZehnColors.Background,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = ZehnColors.Background,
-                    titleContentColor = ZehnColors.TextPrimary,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
                 ),
                 title = {
                     Column(modifier = Modifier.clickable { vm.setSettingsVisible(true) }) {
-                        Text("Zehn", style = MaterialTheme.typography.titleMedium)
+                        Text("ذهن · Zehn", style = MaterialTheme.typography.titleMedium)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val semantic = ZehnTheme.semantic
                             val dotColor = when (ui.connectionState) {
-                                ConnectionState.CONNECTED -> ZehnColors.AccentEmerald
-                                ConnectionState.CONNECTING -> ZehnColors.AccentAmber
-                                ConnectionState.OFFLINE -> ZehnColors.AccentCoral
+                                ConnectionState.CONNECTED -> semantic.truthAccent
+                                ConnectionState.CONNECTING -> semantic.warningAccent
+                                ConnectionState.OFFLINE -> semantic.errorAccent
                             }
                             Box(
                                 modifier = Modifier
@@ -104,12 +109,12 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                             )
                             Text(
                                 text = when (ui.connectionState) {
-                                    ConnectionState.CONNECTED -> "${ui.settings.serverUrl} · ${ui.settings.model}"
-                                    ConnectionState.CONNECTING -> "Connecting…"
-                                    ConnectionState.OFFLINE -> "Offline · Tap to configure"
+                                    ConnectionState.CONNECTED -> "${ui.settings.model} · متصل"
+                                    ConnectionState.CONNECTING -> "در حال اتصال…"
+                                    ConnectionState.OFFLINE -> "آفلاین · تنظیمات"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ZehnColors.TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -118,52 +123,56 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                     IconButton(onClick = { vm.openLogs() }) {
                         Icon(
                             Icons.Rounded.Terminal,
-                            contentDescription = "Logs",
-                            tint = if (ui.errorLogCount > 0) ZehnColors.AccentCoral else ZehnColors.TextSecondary,
+                            contentDescription = "لاگ‌ها",
+                            tint = if (ui.errorLogCount > 0) {
+                                ZehnTheme.semantic.errorAccent
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                     IconButton(onClick = { vm.refreshAll() }) {
                         Icon(
                             Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = ZehnColors.TextSecondary,
+                            contentDescription = "به‌روزرسانی",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     IconButton(onClick = { vm.setSettingsVisible(true) }) {
                         Icon(
                             Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = ZehnColors.TextSecondary,
+                            contentDescription = "تنظیمات",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = ZehnColors.Surface) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                 NavigationBarItem(
                     selected = ui.activeTab == MainTab.HOME && ui.currentEntityId == null,
                     onClick = { vm.selectTab(MainTab.HOME) },
-                    icon = { Icon(Icons.Rounded.Home, contentDescription = "Home") },
-                    label = { Text("Home") },
+                    icon = { Icon(Icons.Rounded.Home, contentDescription = "خانه") },
+                    label = { Text("خانه") },
                 )
                 NavigationBarItem(
                     selected = ui.activeTab == MainTab.REALITY && ui.currentEntityId == null,
                     onClick = { vm.selectTab(MainTab.REALITY) },
-                    icon = { Icon(Icons.Rounded.AccountTree, contentDescription = "Reality") },
-                    label = { Text("Reality") },
+                    icon = { Icon(Icons.Rounded.AccountTree, contentDescription = "واقعیت") },
+                    label = { Text("واقعیت") },
                 )
                 NavigationBarItem(
                     selected = ui.activeTab == MainTab.TIMELINE && ui.currentEntityId == null,
                     onClick = { vm.selectTab(MainTab.TIMELINE) },
-                    icon = { Icon(Icons.Rounded.History, contentDescription = "Timeline") },
-                    label = { Text("Timeline") },
+                    icon = { Icon(Icons.Rounded.History, contentDescription = "زمان‌بندی") },
+                    label = { Text("زمان‌بندی") },
                 )
                 NavigationBarItem(
                     selected = ui.activeTab == MainTab.SEARCH && ui.currentEntityId == null,
                     onClick = { vm.selectTab(MainTab.SEARCH) },
-                    icon = { Icon(Icons.Rounded.Search, contentDescription = "Search") },
-                    label = { Text("Search") },
+                    icon = { Icon(Icons.Rounded.Search, contentDescription = "جستجو") },
+                    label = { Text("جستجو") },
                 )
             }
         },
