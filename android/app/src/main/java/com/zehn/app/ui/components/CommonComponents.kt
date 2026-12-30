@@ -1,6 +1,5 @@
 package com.zehn.app.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Category
@@ -25,6 +24,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -59,13 +59,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.zehn.app.data.ClientSettings
 import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.TraceResponse
-import com.zehn.app.ui.theme.ZehnColors
+import com.zehn.app.ui.theme.ZehnSpacing
 import com.zehn.app.ui.theme.ZehnTheme
+import com.zehn.app.ui.theme.toPersianDigits
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -82,12 +83,12 @@ fun semanticCategoryColor(category: EntityCategory): Color {
     }
 }
 
-fun categoryColor(category: EntityCategory): Color = when (category) {
-    EntityCategory.PEOPLE -> ZehnColors.AccentSky
-    EntityCategory.PLACES_ORGS -> ZehnColors.AccentViolet
-    EntityCategory.PROJECTS_TOPICS -> ZehnColors.AccentEmerald
-    EntityCategory.EVENTS -> ZehnColors.AccentAmber
-    EntityCategory.OTHER -> ZehnColors.TextSecondary
+fun persianCategoryLabel(category: EntityCategory): String = when (category) {
+    EntityCategory.PEOPLE -> "افراد"
+    EntityCategory.PLACES_ORGS -> "مکان‌ها و سازمان‌ها"
+    EntityCategory.PROJECTS_TOPICS -> "پروژه‌ها و موضوعات"
+    EntityCategory.EVENTS -> "رویدادها"
+    EntityCategory.OTHER -> "سایر"
 }
 
 fun categoryIcon(category: EntityCategory): ImageVector = when (category) {
@@ -101,23 +102,34 @@ fun categoryIcon(category: EntityCategory): ImageVector = when (category) {
 private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy-MM-dd · HH:mm")
 
+/**
+ * Formats ISO timestamp in local timezone wrapped in Unicode Left-to-Right Isolate
+ * (\u2066...\u2069) so date and time NEVER flip backwards inside RTL Persian layouts.
+ */
 fun formatCompactTimestamp(iso: String): String {
     if (iso.isBlank()) return ""
-    return try {
+    val formatted = try {
         OffsetDateTime.parse(iso)
             .atZoneSameInstant(ZoneId.systemDefault())
             .format(LOCAL_TIME_FORMATTER)
     } catch (_: Exception) {
         if (iso.length < 16) iso else "${iso.substring(0, 10)} · ${iso.substring(11, 16)}"
     }
+    return "\u2066$formatted\u2069"
 }
 
 /**
- * Wraps mixed Persian/English triples with Unicode First-Strong Isolates (FSI/PDI)
- * so RTL entity names and LTR predicates never scramble order inside one chip.
+ * Wraps mixed Persian/English triples with Unicode directional isolates so
+ * Subject -> Predicate -> Object order remains readable regardless of script.
  */
-fun formatTripleChip(subject: String, predicate: String, obj: String): String =
-    "\u2068$subject\u2069 · \u2066$predicate\u2069 · \u2068$obj\u2069"
+fun formatTripleChip(subject: String, predicate: String, obj: String): String {
+    val hasRtl = subject.any { it in '\u0600'..'\u06FF' } || obj.any { it in '\u0600'..'\u06FF' }
+    return if (hasRtl) {
+        "\u2067\u2068$subject\u2069 · \u2066$predicate\u2069 · \u2068$obj\u2069\u2069"
+    } else {
+        "\u2066$subject · $predicate · $obj\u2069"
+    }
+}
 
 fun formatDurationMs(ms: Double?): String {
     if (ms == null) return "—"
@@ -131,56 +143,6 @@ fun formatDurationMs(ms: Double?): String {
     }
 }
 
-@Composable
-fun StatusPill(
-    text: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-) {
-    Surface(
-        modifier = modifier.then(
-            if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
-        ),
-        shape = RoundedCornerShape(999.dp),
-        color = color.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.38f)),
-    ) {
-        Text(
-            text = text,
-            color = color,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
-
-@Composable
-fun SectionHeader(
-    title: String,
-    trailing: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = ZehnColors.TextPrimary,
-        )
-        if (trailing != null) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.bodySmall,
-                color = ZehnColors.TextMuted,
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProvenanceSheet(
@@ -188,20 +150,23 @@ fun ProvenanceSheet(
     onDismiss: () -> Unit,
     onOpenEntity: (Int) -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = ZehnTheme.semantic
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ZehnColors.Surface,
-        contentColor = ZehnColors.TextPrimary,
+        containerColor = colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = ZehnSpacing.screenHorizontal)
+                .padding(bottom = ZehnSpacing.xl)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(ZehnSpacing.md),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -210,55 +175,86 @@ fun ProvenanceSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Verified,
                         contentDescription = null,
-                        tint = ZehnColors.AccentEmerald,
+                        tint = semantic.truthAccent,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "Provenance Chain",
+                        text = "زنجیرهٔ اثبات و منبع",
                         style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
                     )
                 }
-                StatusPill(text = "READ-ONLY", color = ZehnColors.AccentEmerald)
+                Surface(shape = CircleShape, color = semantic.truthContainer) {
+                    Text(
+                        text = "فقط‌خواندنی",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semantic.truthAccent,
+                        modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs),
+                    )
+                }
             }
 
-            TraceStepCard(
-                stepLabel = "1 · RELATIONSHIP #${trace.relationship.id}",
-                accent = ZehnColors.AccentSky,
+            TraceStepSurface(
+                stepLabel = "۱ · پیوند #${trace.relationship.id}",
+                accent = colors.primary,
             ) {
                 Text(
-                    text = "${trace.assertion.subject}  —[${trace.relationship.relationType}]→  ${trace.assertion.objectValue}",
+                    text = formatTripleChip(
+                        trace.assertion.subject,
+                        trace.relationship.relationType,
+                        trace.assertion.objectValue,
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    color = colors.onSurface,
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusPill(
-                        text = "Source: ${trace.assertion.subject}",
-                        color = ZehnColors.AccentSky,
-                        onClick = {
-                            onDismiss()
-                            onOpenEntity(trace.relationship.sourceEntityId)
-                        },
-                    )
-                    StatusPill(
-                        text = "Target: ${trace.assertion.objectValue}",
-                        color = ZehnColors.AccentViolet,
-                        onClick = {
-                            onDismiss()
-                            onOpenEntity(trace.relationship.targetEntityId)
-                        },
-                    )
+                Spacer(Modifier.height(ZehnSpacing.sm))
+                Row(horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm)) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                onDismiss()
+                                onOpenEntity(trace.relationship.sourceEntityId)
+                            },
+                        shape = CircleShape,
+                        color = colors.primaryContainer,
+                    ) {
+                        Text(
+                            text = "مبدأ: ${trace.assertion.subject}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs + 2.dp),
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                onDismiss()
+                                onOpenEntity(trace.relationship.targetEntityId)
+                            },
+                        shape = CircleShape,
+                        color = colors.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = "مقصد: ${trace.assertion.objectValue}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs + 2.dp),
+                        )
+                    }
                 }
             }
 
-            TraceStepCard(
-                stepLabel = "2 · ASSERTION #${trace.assertion.id} (${trace.assertion.assertionType})",
-                accent = ZehnColors.AccentViolet,
+            TraceStepSurface(
+                stepLabel = "۲ · ادعا #${trace.assertion.id} (${trace.assertion.assertionType})",
+                accent = colors.tertiary,
             ) {
                 Text(
                     text = "subject: ${trace.assertion.subject} (${trace.assertion.subjectType})\n" +
@@ -266,24 +262,24 @@ fun ProvenanceSheet(
                         "object: ${trace.assertion.objectValue}" +
                         (trace.assertion.objectType?.let { " ($it)" } ?: ""),
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = ZehnColors.TextSecondary,
+                    color = colors.onSurfaceVariant,
                 )
             }
 
-            TraceStepCard(
-                stepLabel = "3 · SOURCE OBSERVATION #${trace.observation.id}",
-                accent = ZehnColors.AccentEmerald,
+            TraceStepSurface(
+                stepLabel = "۳ · مشاهدهٔ منبع #${trace.observation.id}",
+                accent = semantic.truthAccent,
             ) {
                 Text(
-                    text = "“${trace.observation.rawText}”",
+                    text = "«${trace.observation.rawText}»",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = ZehnColors.TextPrimary,
+                    color = colors.onSurface,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(ZehnSpacing.xs))
                 Text(
-                    text = formatCompactTimestamp(trace.observation.createdAt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ZehnColors.TextMuted,
+                    text = formatCompactTimestamp(trace.observation.createdAt).toPersianDigits(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = semantic.mutedText,
                 )
             }
         }
@@ -291,21 +287,20 @@ fun ProvenanceSheet(
 }
 
 @Composable
-private fun TraceStepCard(
+private fun TraceStepSurface(
     stepLabel: String,
     accent: Color,
     content: @Composable () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = ZehnColors.SurfaceElevated,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(ZehnSpacing.lg)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
             ) {
                 Box(
                     modifier = Modifier
@@ -317,10 +312,9 @@ private fun TraceStepCard(
                     text = stepLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = accent,
-                    letterSpacing = 0.5.sp,
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(ZehnSpacing.sm))
             content()
         }
     }
@@ -334,7 +328,11 @@ fun SettingsDialog(
     onDismiss: () -> Unit,
     onSave: (ClientSettings) -> Unit,
     onSeedDemo: () -> Unit,
+    onLaunchOnboarding: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = ZehnTheme.semantic
+
     var serverUrl by remember(current) { mutableStateOf(current.serverUrl) }
     var model by remember(current) { mutableStateOf(current.model) }
     var llmBaseUrl by remember(current) { mutableStateOf(current.llmBaseUrl) }
@@ -346,331 +344,312 @@ fun SettingsDialog(
     var whisperModel by remember(current) { mutableStateOf(current.whisperModel) }
     var noiseReductionEnabled by remember(current) { mutableStateOf(current.noiseReductionEnabled) }
     var previewBeforeCommit by remember(current) { mutableStateOf(current.previewBeforeCommit) }
+    var developerMode by remember(current) { mutableStateOf(current.developerMode) }
+    var selfEntityName by remember(current) { mutableStateOf(current.selfEntityName) }
 
     val isRemoteLlm = llmBaseUrl.contains("googleapis.com", ignoreCase = true) ||
         (!llmBaseUrl.contains("127.0.0.1") && !llmBaseUrl.contains("localhost"))
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = ZehnColors.Surface,
-            border = BorderStroke(1.dp, ZehnColors.Border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = ZehnSpacing.lg, vertical = ZehnSpacing.xl),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = colors.surfaceContainerLow,
         ) {
             Column(
                 modifier = Modifier
-                    .padding(20.dp)
+                    .padding(ZehnSpacing.xl)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(ZehnSpacing.lg),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Connection & Engine", style = MaterialTheme.typography.titleMedium)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close")
-                    }
-                }
-
-                Text(
-                    text = "Zehn Server URL (USB adb reverse, Wi-Fi LAN, or Remote Server)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ZehnColors.TextSecondary,
-                )
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("http://127.0.0.1:8000") },
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = serverUrl.trim() == ClientSettings.DEFAULT_SERVER_URL,
-                        onClick = { serverUrl = ClientSettings.DEFAULT_SERVER_URL },
-                        label = { Text("USB (127.0.0.1:8000)") },
+                    Text(
+                        text = "تنظیمات ذهن",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.onSurface,
                     )
-                }
-
-                Text(
-                    text = "LLM Provider Presets",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ZehnColors.TextSecondary,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = model.trim() == "gemma3:4b" && llmBaseUrl.contains("11434"),
-                        onClick = {
-                            model = "gemma3:4b"
-                            llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
-                        },
-                        label = { Text("Ollama · gemma3:4b") },
-                    )
-                    FilterChip(
-                        selected = model.trim() == "qwen-local:latest" && llmBaseUrl.contains("11434"),
-                        onClick = {
-                            model = "qwen-local:latest"
-                            llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
-                        },
-                        label = { Text("Ollama · qwen-local") },
-                    )
-                    FilterChip(
-                        selected = model.trim() == "qwen3:4b" && llmBaseUrl.contains("11434"),
-                        onClick = {
-                            model = "qwen3:4b"
-                            llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
-                        },
-                        label = { Text("Ollama · qwen3:4b") },
-                    )
-                    FilterChip(
-                        selected = model.trim() == ClientSettings.GEMINI_FLASH_MODEL &&
-                            llmBaseUrl.contains("googleapis.com"),
-                        onClick = {
-                            model = ClientSettings.GEMINI_FLASH_MODEL
-                            llmBaseUrl = ClientSettings.GEMINI_OPENAI_BASE_URL
-                        },
-                        label = { Text("Gemini · 2.5 Flash") },
-                    )
-                    FilterChip(
-                        selected = model.trim() == ClientSettings.GEMINI_FLASH_LITE_MODEL &&
-                            llmBaseUrl.contains("googleapis.com"),
-                        onClick = {
-                            model = ClientSettings.GEMINI_FLASH_LITE_MODEL
-                            llmBaseUrl = ClientSettings.GEMINI_OPENAI_BASE_URL
-                        },
-                        label = { Text("Gemini · 2.5 Flash-Lite") },
-                    )
-                }
-
-                Text(
-                    text = "Model Name",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ZehnColors.TextSecondary,
-                )
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text(
-                    text = "LLM OpenAI-Compatible Base URL",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ZehnColors.TextSecondary,
-                )
-                OutlinedTextField(
-                    value = llmBaseUrl,
-                    onValueChange = { llmBaseUrl = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (isRemoteLlm || apiKey.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(ZehnSpacing.minTouchTarget),
                     ) {
-                        Text(
-                            text = "API Key (optional if set on server)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ZehnColors.TextSecondary,
-                        )
-                        if (geminiEnvKeyConfigured) {
-                            StatusPill(text = "Server Env Ready", color = ZehnColors.AccentEmerald)
-                        }
+                        Icon(Icons.Rounded.Close, contentDescription = "بستن")
                     }
+                }
+
+                // Section 1: Connection & LLM Provider
+                SettingsSectionCard(title = "اتصال و موتور هوش مصنوعی") {
+                    Text(
+                        text = "آدرس سرور ذهن (USB adb reverse یا شبکه)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
                     OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = { apiKey = it },
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        visualTransformation = if (showApiKey) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) {
-                                        Icons.Rounded.VisibilityOff
-                                    } else {
-                                        Icons.Rounded.Visibility
-                                    },
-                                    contentDescription = "Toggle key visibility",
-                                )
-                            }
-                        },
-                        placeholder = {
-                            Text(
-                                if (geminiEnvKeyConfigured) {
-                                    "Leave blank to use server GEMINI_API_KEY"
-                                } else {
-                                    "Paste Gemini API key (stored locally only)"
-                                },
-                            )
-                        },
+                        placeholder = { Text("http://127.0.0.1:8000") },
                     )
-                }
-
-                HorizontalDivider(color = ZehnColors.Border)
-
-                Text(
-                    text = "Voice STT Provider",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ZehnColors.TextSecondary,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(
-                        ClientSettings.VOICE_PROVIDER_AUTO to "Auto (Smart)",
-                        ClientSettings.VOICE_PROVIDER_WHISPER to "Local Whisper",
-                        ClientSettings.VOICE_PROVIDER_GEMINI to "Gemini Audio",
-                        ClientSettings.VOICE_PROVIDER_ANDROID to "Android Speech",
-                        ClientSettings.VOICE_PROVIDER_TINYASR to "TinyASR (Exp)",
-                    ).forEach { (id, label) ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm)) {
                         FilterChip(
-                            selected = voiceProvider == id,
-                            onClick = { voiceProvider = id },
-                            label = { Text(label) },
+                            selected = serverUrl.trim() == ClientSettings.DEFAULT_SERVER_URL,
+                            onClick = { serverUrl = ClientSettings.DEFAULT_SERVER_URL },
+                            label = { Text("USB (127.0.0.1:8000)") },
                         )
                     }
-                }
 
-                Text(
-                    text = "Voice Language",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ZehnColors.TextSecondary,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        ClientSettings.VOICE_LANGUAGE_AUTO to "Auto (FA/EN)",
-                        ClientSettings.VOICE_LANGUAGE_FA to "فارسی (FA)",
-                        ClientSettings.VOICE_LANGUAGE_EN to "English (EN)",
-                    ).forEach { (id, label) ->
-                        FilterChip(
-                            selected = voiceLanguage == id,
-                            onClick = { voiceLanguage = id },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-
-                if (voiceProvider == ClientSettings.VOICE_PROVIDER_AUTO ||
-                    voiceProvider == ClientSettings.VOICE_PROVIDER_WHISPER
-                ) {
                     Text(
-                        text = "Local Whisper Model (CPU int8)",
+                        text = "پیش‌تنظیم مدل‌های LLM",
                         style = MaterialTheme.typography.labelMedium,
-                        color = ZehnColors.TextSecondary,
+                        color = colors.onSurfaceVariant,
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("tiny", "base", "small", "medium").forEach { size ->
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+                    ) {
+                        FilterChip(
+                            selected = model.trim() == "gemma3:4b" && llmBaseUrl.contains("11434"),
+                            onClick = {
+                                model = "gemma3:4b"
+                                llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
+                            },
+                            label = { Text("Ollama · gemma3:4b") },
+                        )
+                        FilterChip(
+                            selected = model.trim() == "qwen3:4b" && llmBaseUrl.contains("11434"),
+                            onClick = {
+                                model = "qwen3:4b"
+                                llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
+                            },
+                            label = { Text("Ollama · qwen3:4b") },
+                        )
+                        FilterChip(
+                            selected = model.trim() == "qwen-local:latest" && llmBaseUrl.contains("11434"),
+                            onClick = {
+                                model = "qwen-local:latest"
+                                llmBaseUrl = ClientSettings.DEFAULT_LLM_BASE_URL
+                            },
+                            label = { Text("Ollama · qwen-local") },
+                        )
+                        FilterChip(
+                            selected = model.trim() == ClientSettings.GEMINI_FLASH_MODEL &&
+                                llmBaseUrl.contains("googleapis.com"),
+                            onClick = {
+                                model = ClientSettings.GEMINI_FLASH_MODEL
+                                llmBaseUrl = ClientSettings.GEMINI_OPENAI_BASE_URL
+                            },
+                            label = { Text("Gemini · 2.5 Flash") },
+                        )
+                        FilterChip(
+                            selected = model.trim() == ClientSettings.GEMINI_FLASH_LITE_MODEL &&
+                                llmBaseUrl.contains("googleapis.com"),
+                            onClick = {
+                                model = ClientSettings.GEMINI_FLASH_LITE_MODEL
+                                llmBaseUrl = ClientSettings.GEMINI_OPENAI_BASE_URL
+                            },
+                            label = { Text("Gemini · Flash-Lite") },
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        singleLine = true,
+                        label = { Text("نام مدل") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = llmBaseUrl,
+                        onValueChange = { llmBaseUrl = it },
+                        singleLine = true,
+                        label = { Text("آدرس OpenAI-Compatible") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (isRemoteLlm || apiKey.isNotBlank() || voiceProvider == ClientSettings.VOICE_PROVIDER_GEMINI) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "کلید API (اختیاری در صورت تنظیم روی سرور)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                            if (geminiEnvKeyConfigured) {
+                                Surface(shape = CircleShape, color = semantic.truthContainer) {
+                                    Text(
+                                        text = "سرور آماده",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = semantic.truthAccent,
+                                        modifier = Modifier.padding(horizontal = ZehnSpacing.sm, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            visualTransformation = if (showApiKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "نمایش کلید",
+                                    )
+                                }
+                            },
+                            placeholder = {
+                                Text(
+                                    if (geminiEnvKeyConfigured) "خالی = استفاده از GEMINI_API_KEY سرور"
+                                    else "کلید Gemini API (فقط ذخیرهٔ محلی)",
+                                )
+                            },
+                        )
+                    }
+                }
+
+                // Section 2: Voice STT
+                SettingsSectionCard(title = "موتور تشخیص گفتار (Voice STT)") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+                    ) {
+                        listOf(
+                            ClientSettings.VOICE_PROVIDER_ANDROID to "گفتار سامسونگ/اندروید ★",
+                            ClientSettings.VOICE_PROVIDER_AUTO to "خودکار (Auto)",
+                            ClientSettings.VOICE_PROVIDER_WHISPER to "Whisper لوکال",
+                            ClientSettings.VOICE_PROVIDER_GEMINI to "Gemini Audio",
+                            ClientSettings.VOICE_PROVIDER_TINYASR to "TinyASR (آزمایشی)",
+                        ).forEach { (id, label) ->
                             FilterChip(
-                                selected = whisperModel == size,
-                                onClick = { whisperModel = size },
-                                label = { Text(size) },
+                                selected = voiceProvider == id,
+                                onClick = { voiceProvider = id },
+                                label = { Text(label) },
                             )
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Preview Before Commit (Git-style)",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = "Review/edit transcript & side branch before Reality commit",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZehnColors.TextMuted,
-                        )
+                    Text(
+                        text = "زبان گفتار",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm)) {
+                        listOf(
+                            ClientSettings.VOICE_LANGUAGE_FA to "فارسی (پیشنهادی)",
+                            ClientSettings.VOICE_LANGUAGE_AUTO to "خودکار (FA/EN)",
+                            ClientSettings.VOICE_LANGUAGE_EN to "English",
+                        ).forEach { (id, label) ->
+                            FilterChip(
+                                selected = voiceLanguage == id,
+                                onClick = { voiceLanguage = id },
+                                label = { Text(label) },
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
+
+                    if (voiceProvider == ClientSettings.VOICE_PROVIDER_AUTO ||
+                        voiceProvider == ClientSettings.VOICE_PROVIDER_WHISPER
+                    ) {
+                        Text(
+                            text = "مدل Whisper لوکال (CPU int8)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm)) {
+                            listOf("tiny", "base", "small", "medium").forEach { size ->
+                                FilterChip(
+                                    selected = whisperModel == size,
+                                    onClick = { whisperModel = size },
+                                    label = { Text(size) },
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsToggleRow(
+                        title = "پیش‌نمایش پیش از ثبت (Git-style)",
+                        subtitle = "بررسی/ویرایش متن و شاخهٔ فرعی پیش از ثبت در واقعیت",
                         checked = previewBeforeCommit,
                         onCheckedChange = { previewBeforeCommit = it },
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "DSP Noise Reduction",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = "Hardware NoiseSuppressor + high-pass silence trim",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZehnColors.TextMuted,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
+                    SettingsToggleRow(
+                        title = "کاهش نویز DSP و سخت‌افزاری",
+                        subtitle = "NoiseSuppressor + حذف سکوت و فیلتر بالاگذر",
                         checked = noiseReductionEnabled,
                         onCheckedChange = { noiseReductionEnabled = it },
                     )
                 }
 
-                HorizontalDivider(color = ZehnColors.Border)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Classification Side Branch (--classify)",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = "Isolated annotation only · Never stored in Reality",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZehnColors.TextMuted,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
+                // Section 3: Self Identity & Developer Tools
+                SettingsSectionCard(title = "هویت شخصی و حالت توسعه‌دهنده") {
+                    OutlinedTextField(
+                        value = selfEntityName,
+                        onValueChange = { selfEntityName = it },
+                        singleLine = true,
+                        label = { Text("نام شما (هویت Self)") },
+                        placeholder = { Text("مثلاً: مهرسان") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SettingsToggleRow(
+                        title = "حالت توسعه‌دهنده (DevTools)",
+                        subtitle = "نمایش بافر زندهٔ سرور، جزییات کامل تایم‌لاین و متریک‌ها",
+                        checked = developerMode,
+                        onCheckedChange = { developerMode = it },
+                    )
+                    SettingsToggleRow(
+                        title = "شاخهٔ دسته‌بندی ایزوله (--classify)",
+                        subtitle = "فقط نمایشی کنار ثبت · هیچ‌گاه در واقعیت ذخیره نمی‌شود",
                         checked = classifyEnabled,
                         onCheckedChange = { classifyEnabled = it },
                     )
+                    OutlinedButton(
+                        onClick = onLaunchOnboarding,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
+                    ) {
+                        Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(ZehnSpacing.sm))
+                        Text("اجرای مجدد راهنمای راه‌اندازی")
+                    }
                 }
 
-                HorizontalDivider(color = ZehnColors.Border)
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
                 ) {
                     OutlinedButton(
                         onClick = onSeedDemo,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
                     ) {
-                        Text("Seed Demo")
+                        Text("دادهٔ نمایشی")
                     }
                     Button(
                         onClick = {
                             onSave(
-                                ClientSettings(
+                                current.copy(
                                     serverUrl = serverUrl,
                                     model = model,
                                     llmBaseUrl = llmBaseUrl,
@@ -681,19 +660,78 @@ fun SettingsDialog(
                                     whisperModel = whisperModel,
                                     noiseReductionEnabled = noiseReductionEnabled,
                                     previewBeforeCommit = previewBeforeCommit,
+                                    developerMode = developerMode,
+                                    selfEntityName = selfEntityName,
                                 ),
                             )
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = ZehnColors.AccentSky,
-                            contentColor = Color(0xFF031522),
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
                         ),
                     ) {
-                        Text("Save")
+                        Text("ذخیرهٔ تنظیمات")
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(ZehnSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(ZehnSpacing.md),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = ZehnTheme.semantic.mutedText,
+            )
+        }
+        Spacer(Modifier.width(ZehnSpacing.md))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

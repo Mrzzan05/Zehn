@@ -119,7 +119,7 @@ data class ZehnUiState(
     val serverLogs: List<TelemetryEntryDto> = emptyList(),
 
     val activeTab: MainTab = MainTab.HOME,
-    val realitySubTab: RealitySubTab = RealitySubTab.DIRECTORY,
+    val realitySubTab: RealitySubTab = RealitySubTab.GRAPH,
     val selectedCategory: EntityCategory? = null,
     val timelineSubTab: TimelineSubTab = TimelineSubTab.OBSERVATIONS,
 
@@ -132,9 +132,11 @@ data class ZehnUiState(
 
     val searchQuery: String = "",
     val searchResults: SearchResponse = SearchResponse(),
+    val recentSearches: List<String> = emptyList(),
     val isSearching: Boolean = false,
 
     val showSettings: Boolean = false,
+    val showOnboarding: Boolean = false,
 ) {
     val currentEntityId: Int? get() = entityBackStack.lastOrNull()
     val errorLogCount: Int get() = clientLogs.count { it.status == "failed" }
@@ -146,7 +148,15 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     private val recorder = WavAudioRecorder()
     private val androidSpeech = AndroidSpeechFallback(application)
 
-    private val _ui = MutableStateFlow(ZehnUiState(settings = settingsStore.load()))
+    private val _ui = MutableStateFlow(
+        settingsStore.load().let { loaded ->
+            ZehnUiState(
+                settings = loaded,
+                recentSearches = settingsStore.loadRecentSearches(),
+                showOnboarding = !loaded.onboardingCompleted,
+            )
+        },
+    )
     val ui: StateFlow<ZehnUiState> = _ui.asStateFlow()
 
     private var searchJob: Job? = null
@@ -1040,14 +1050,36 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(isSearching = true) }
             val currentUrl = _ui.value.settings.serverUrl
             val snap = _ui.value.snapshot
-            try {
-                val remote = api.search(currentUrl, query)
-                _ui.update { it.copy(searchResults = remote, isSearching = false) }
+            val result = try {
+                api.search(currentUrl, query)
             } catch (_: Exception) {
-                val fallback = localSearchSnapshot(snap, query)
-                _ui.update { it.copy(searchResults = fallback, isSearching = false) }
+                localSearchSnapshot(snap, query)
+            }
+            val trimmed = query.trim()
+            val totalHits = result.entities.size + result.relationships.size + result.observations.size
+            val updatedRecents = if (trimmed.length >= 2 && totalHits > 0) {
+                (listOf(trimmed) + _ui.value.recentSearches.filterNot { it.equals(trimmed, ignoreCase = true) }).take(8)
+                    .also { settingsStore.saveRecentSearches(it) }
+            } else {
+                _ui.value.recentSearches
+            }
+            _ui.update {
+                it.copy(
+                    searchResults = result,
+                    recentSearches = updatedRecents,
+                    isSearching = false,
+                )
             }
         }
+    }
+
+    fun selectRecentSearch(query: String) {
+        updateSearchQuery(query)
+    }
+
+    fun clearRecentSearches() {
+        settingsStore.saveRecentSearches(emptyList())
+        _ui.update { it.copy(recentSearches = emptyList()) }
     }
 
     fun setSettingsVisible(visible: Boolean) {
@@ -1059,6 +1091,26 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.save(clean)
         _ui.update { it.copy(settings = clean, showSettings = false) }
         refreshAll()
+    }
+
+    fun launchOnboarding() {
+        _ui.update { it.copy(showSettings = false, showOnboarding = true) }
+    }
+
+    fun completeOnboarding(newSettings: ClientSettings) {
+        val clean = newSettings.copy(
+            serverUrl = normalizeServerUrl(newSettings.serverUrl),
+            onboardingCompleted = true,
+        )
+        settingsStore.save(clean)
+        _ui.update { it.copy(settings = clean, showOnboarding = false) }
+        refreshAll()
+    }
+
+    fun skipOnboarding() {
+        val updated = _ui.value.settings.copy(onboardingCompleted = true)
+        settingsStore.save(updated)
+        _ui.update { it.copy(settings = updated, showOnboarding = false) }
     }
 
     fun seedBilingualDemo() {

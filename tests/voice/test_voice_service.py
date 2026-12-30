@@ -205,3 +205,11 @@ def test_gemini_audio_provider_sends_key_in_header_and_never_leaks_secret():
     assert captured["header_key"] == secret
     assert secret not in captured["path"]
     assert captured["body"]["contents"][0]["parts"][1]["inline_data"]["mime_type"] == "audio/wav"
+
+
+def test_persian_transcript_normalization_fixes_arabic_whisper_glyphs():
+    from voice.local_whisper import normalize_persian_transcript
+
+    raw = "سلام اسمي   أحمد أست و در شر\u0643ت آ\u0643مه كار می\u200cكند"
+    cleaned = normalize_persian_transcript(raw)
+    assert cleaned == "سلام اسمی احمد است و در شرکت آکمه کار می\u200cکند"

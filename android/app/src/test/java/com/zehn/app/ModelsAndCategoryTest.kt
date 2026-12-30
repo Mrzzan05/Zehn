@@ -1,6 +1,8 @@
 package com.zehn.app
 
 import com.zehn.app.data.EntityCategory
+import com.zehn.app.data.GraphEdgeDto
+import com.zehn.app.data.GraphNodeDto
 import com.zehn.app.data.HealthResponse
 import com.zehn.app.data.IngestRequestDto
 import com.zehn.app.data.IngestResponse
@@ -10,15 +12,19 @@ import com.zehn.app.data.SnapshotResponse
 import com.zehn.app.data.TraceResponse
 import com.zehn.app.data.TranscribeResponse
 import com.zehn.app.data.displayString
+import com.zehn.app.data.extractServerErrorDetail
 import com.zehn.app.data.localSearchSnapshot
 import com.zehn.app.data.normalizeBilingualQuery
 import com.zehn.app.data.normalizeServerUrl
+import com.zehn.app.ui.components.formatCompactTimestamp
 import com.zehn.app.ui.components.formatElapsedTimer
+import com.zehn.app.ui.graph.ForceDirectedLayout
 import com.zehn.app.ui.theme.toPersianDigits
 import com.zehn.app.voice.computeNormalizedRms
 import com.zehn.app.voice.encodePcm16AsWav
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.hypot
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -356,5 +362,58 @@ class ModelsAndCategoryTest {
         assertTrue(preview.isolated)
         assertFalse(preview.stored)
         assertEquals(1, preview.classificationSideBranch!!.accepted.size)
+    }
+
+    @Test
+    fun forceDirectedLayoutSeparates22NodesWithoutOverlapAndScalesHubRadii() {
+        val nodes = (1..22).map { i ->
+            val deg = when (i) {
+                1 -> 6
+                2 -> 4
+                else -> if (i <= 16) 1 else 0
+            }
+            GraphNodeDto(id = i, name = "Entity$i", entityType = "Person", inDegree = deg / 2, outDegree = deg - deg / 2)
+        }
+        val edges = listOf(
+            GraphEdgeDto(1, 1, 2, "knows", 1, 1),
+            GraphEdgeDto(2, 1, 3, "studies_at", 2, 2),
+            GraphEdgeDto(3, 1, 4, "works_at", 3, 3),
+            GraphEdgeDto(4, 1, 5, "friends_with", 4, 4),
+            GraphEdgeDto(5, 2, 6, "met_at", 5, 5),
+            GraphEdgeDto(6, 2, 7, "collaborates_with", 6, 6),
+            GraphEdgeDto(7, 8, 9, "part_of", 7, 7),
+            GraphEdgeDto(8, 9, 10, "located_in", 8, 8),
+        )
+
+        val layout1 = ForceDirectedLayout.compute(nodes, edges, 1000f, 1000f)
+        val layout2 = ForceDirectedLayout.compute(nodes, edges, 1000f, 1000f)
+        assertEquals(nodes.size, layout1.size)
+        // Deterministic across runs
+        assertEquals(layout1, layout2)
+
+        // Hub node radius > leaf node radius
+        assertTrue(ForceDirectedLayout.nodeRadius(nodes[0]) > ForceDirectedLayout.nodeRadius(nodes[20]))
+
+        // Zero overlapping circles across all pairs
+        for (i in nodes.indices) {
+            for (j in i + 1 until nodes.size) {
+                val a = layout1[nodes[i].id]!!
+                val b = layout1[nodes[j].id]!!
+                val dist = hypot(a.x - b.x, a.y - b.y)
+                val minCircleSum = ForceDirectedLayout.nodeRadius(nodes[i]) + ForceDirectedLayout.nodeRadius(nodes[j])
+                assertTrue("Nodes ${nodes[i].id} and ${nodes[j].id} overlapped (dist=$dist)", dist >= minCircleSum)
+            }
+        }
+    }
+
+    @Test
+    fun serverErrorDetailParserAndBiDiSafeTimestampWorkCleanly() {
+        val raw = """{"detail":"Experimental provider 'tinyasr' is not installed."}"""
+        assertEquals("Experimental provider 'tinyasr' is not installed.", extractServerErrorDetail(raw, "fallback"))
+        assertEquals("Plain server text", extractServerErrorDetail("Plain server text", "fallback"))
+
+        val ts = formatCompactTimestamp("2026-12-30T00:11:00+00:00")
+        assertTrue(ts.startsWith("\u2066"))
+        assertTrue(ts.endsWith("\u2069"))
     }
 }

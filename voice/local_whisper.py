@@ -28,6 +28,23 @@ ALLOWED_WHISPER_MODELS = frozenset(
     {"tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"}
 )
 
+_PERSIAN_SCRIPT_PROMPT = "سلام، متن فارسی روزمره با خط و املای فارسی استاندارد."
+
+_ARABIC_TO_PERSIAN_TABLE = str.maketrans(
+    {
+        "\u064a": "\u06cc",  # ي -> ی
+        "\u0643": "\u06a9",  # ك -> ک
+        "\u0623": "\u0627",  # أ -> ا
+        "\u0625": "\u0627",  # إ -> ا
+        "\u0629": "\u0647",  # ة -> ه
+    }
+)
+
+
+def normalize_persian_transcript(text: str) -> str:
+    """Normalize stray Arabic glyphs emitted by multilingual Whisper into standard Persian."""
+    return " ".join(text.translate(_ARABIC_TO_PERSIAN_TABLE).split()).strip()
+
 
 def _load_whisper_model(model_size: str, device: str, compute_type: str) -> Any:
     key = (model_size, device, compute_type)
@@ -90,6 +107,7 @@ class LocalWhisperProvider:
         audio = wav_to_float32_16k(wav_bytes)
 
         lang = language.strip().lower() if language and language.strip().lower() != "auto" else None
+        effective_prompt = prompt if prompt is not None else (_PERSIAN_SCRIPT_PROMPT if lang == "fa" else None)
         try:
             segments, meta = model.transcribe(
                 audio,
@@ -97,7 +115,7 @@ class LocalWhisperProvider:
                 beam_size=self.beam_size,
                 vad_filter=self.vad_filter,
                 condition_on_previous_text=False,
-                initial_prompt=prompt,
+                initial_prompt=effective_prompt,
             )
             parts = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]
             text = " ".join(parts).strip()
@@ -108,6 +126,8 @@ class LocalWhisperProvider:
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         detected_lang = getattr(meta, "language", lang)
+        if lang == "fa" or detected_lang == "fa":
+            text = normalize_persian_transcript(text)
         lang_prob = getattr(meta, "language_probability", None)
         return TranscriptionResult(
             text=text,

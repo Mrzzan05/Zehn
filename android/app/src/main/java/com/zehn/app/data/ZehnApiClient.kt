@@ -4,6 +4,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -12,6 +15,25 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/**
+ * Extracts clean human-readable error message from FastAPI JSON error bodies
+ * like `{"detail": "..."}` so UI banners never display raw JSON braces.
+ */
+fun extractServerErrorDetail(rawBody: String, fallback: String): String {
+    val trimmed = rawBody.trim()
+    if (trimmed.isEmpty()) return fallback
+    return try {
+        val parsed = Json.parseToJsonElement(trimmed)
+        if (parsed is JsonObject) {
+            val detail = (parsed["detail"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!detail.isNullOrEmpty()) return detail
+        }
+        trimmed.take(220)
+    } catch (_: Exception) {
+        trimmed.take(220)
+    }
+}
 
 class ZehnApiException(
     message: String,
@@ -184,8 +206,9 @@ class ZehnApiClient(
         response.use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
+                val detail = extractServerErrorDetail(raw, res.message.ifBlank { "خطای سرور" })
                 throw ZehnApiException(
-                    "HTTP ${res.code}: ${raw.take(240).ifBlank { res.message }}",
+                    "HTTP ${res.code}: $detail",
                     statusCode = res.code,
                 )
             }

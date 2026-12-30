@@ -9,10 +9,13 @@ data class ClientSettings(
     val apiKey: String = "",
     val classifyEnabled: Boolean = false,
     val voiceProvider: String = VOICE_PROVIDER_AUTO,
-    val voiceLanguage: String = VOICE_LANGUAGE_AUTO,
+    val voiceLanguage: String = VOICE_LANGUAGE_FA,
     val whisperModel: String = DEFAULT_WHISPER_MODEL,
     val noiseReductionEnabled: Boolean = true,
     val previewBeforeCommit: Boolean = true,
+    val developerMode: Boolean = false,
+    val selfEntityName: String = "",
+    val onboardingCompleted: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
@@ -33,6 +36,7 @@ data class ClientSettings(
         const val VOICE_LANGUAGE_EN = "en"
 
         const val DEFAULT_WHISPER_MODEL = "small"
+        const val EXPECTED_MIN_API_VERSION = "0.6.0"
     }
 }
 
@@ -50,12 +54,15 @@ class SettingsStore(context: Context) {
         classifyEnabled = prefs.getBoolean("classify_enabled", false),
         voiceProvider = prefs.getString("voice_provider", ClientSettings.VOICE_PROVIDER_AUTO)
             ?: ClientSettings.VOICE_PROVIDER_AUTO,
-        voiceLanguage = prefs.getString("voice_language", ClientSettings.VOICE_LANGUAGE_AUTO)
-            ?: ClientSettings.VOICE_LANGUAGE_AUTO,
+        voiceLanguage = prefs.getString("voice_language", ClientSettings.VOICE_LANGUAGE_FA)
+            ?: ClientSettings.VOICE_LANGUAGE_FA,
         whisperModel = prefs.getString("whisper_model", ClientSettings.DEFAULT_WHISPER_MODEL)
             ?: ClientSettings.DEFAULT_WHISPER_MODEL,
         noiseReductionEnabled = prefs.getBoolean("noise_reduction_enabled", true),
         previewBeforeCommit = prefs.getBoolean("preview_before_commit", true),
+        developerMode = prefs.getBoolean("developer_mode", false),
+        selfEntityName = prefs.getString("self_entity_name", "") ?: "",
+        onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
     )
 
     fun save(settings: ClientSettings) {
@@ -74,7 +81,7 @@ class SettingsStore(context: Context) {
             )
             .putString(
                 "voice_language",
-                settings.voiceLanguage.trim().ifEmpty { ClientSettings.VOICE_LANGUAGE_AUTO },
+                settings.voiceLanguage.trim().ifEmpty { ClientSettings.VOICE_LANGUAGE_FA },
             )
             .putString(
                 "whisper_model",
@@ -82,7 +89,21 @@ class SettingsStore(context: Context) {
             )
             .putBoolean("noise_reduction_enabled", settings.noiseReductionEnabled)
             .putBoolean("preview_before_commit", settings.previewBeforeCommit)
+            .putBoolean("developer_mode", settings.developerMode)
+            .putString("self_entity_name", settings.selfEntityName.trim())
+            .putBoolean("onboarding_completed", settings.onboardingCompleted)
             .apply()
+    }
+
+    fun loadRecentSearches(): List<String> {
+        val raw = prefs.getString("recent_searches", "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+    }
+
+    fun saveRecentSearches(queries: List<String>) {
+        val clean = queries.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+        prefs.edit().putString("recent_searches", clean.joinToString("\n")).apply()
     }
 }
 

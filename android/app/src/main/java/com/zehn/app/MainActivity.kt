@@ -60,6 +60,7 @@ import com.zehn.app.ui.components.SettingsDialog
 import com.zehn.app.ui.components.VoiceCaptureSheet
 import com.zehn.app.ui.screens.EntityProfileScreen
 import com.zehn.app.ui.screens.HomeScreen
+import com.zehn.app.ui.screens.OnboardingScreen
 import com.zehn.app.ui.screens.RealityScreen
 import com.zehn.app.ui.screens.SearchScreen
 import com.zehn.app.ui.screens.TimelineAuditScreen
@@ -107,6 +108,20 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
         }
     }
 
+    if (ui.showOnboarding) {
+        OnboardingScreen(
+            initial = ui.settings,
+            onFinish = { completedSettings, launchVoice ->
+                vm.completeOnboarding(completedSettings)
+                if (launchVoice) {
+                    requestVoiceCapture()
+                }
+            },
+            onSkip = vm::skipOnboarding,
+        )
+        return
+    }
+
     BackHandler(
         enabled = ui.voice.stage != VoiceCaptureStage.IDLE ||
             ui.currentEntityId != null ||
@@ -127,7 +142,12 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                 ),
                 title = {
                     Column(modifier = Modifier.clickable { vm.setSettingsVisible(true) }) {
-                        Text("ذهن · Zehn", style = MaterialTheme.typography.titleMedium)
+                        val brandTitle = if (ui.settings.selfEntityName.isNotBlank()) {
+                            "ذهن · ${ui.settings.selfEntityName}"
+                        } else {
+                            "ذهن · Zehn"
+                        }
+                        Text(brandTitle, style = MaterialTheme.typography.titleMedium)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -268,6 +288,8 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
                     MainTab.SEARCH -> SearchScreen(
                         ui = ui,
                         onQueryChanged = vm::updateSearchQuery,
+                        onSelectRecentQuery = vm::selectRecentSearch,
+                        onClearRecentQueries = vm::clearRecentSearches,
                         onOpenEntity = vm::openEntity,
                         onOpenTrace = vm::openTrace,
                     )
@@ -307,6 +329,7 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
             onDismiss = { vm.setSettingsVisible(false) },
             onSave = vm::saveSettings,
             onSeedDemo = vm::seedBilingualDemo,
+            onLaunchOnboarding = vm::launchOnboarding,
         )
     }
 }
