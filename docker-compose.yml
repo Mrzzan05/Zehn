@@ -1,0 +1,22 @@
+services:
+  zehn-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Set to "true" to bundle local CPU faster-whisper STT inside the image.
+        INSTALL_VOICE: "${ZEHN_INSTALL_VOICE:-false}"
+    image: zehn-server:v2
+    container_name: zehn-server
+    restart: unless-stopped
+    ports:
+      - "${ZEHN_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      # Optional: pass API key from host environment; never hardcode keys here.
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      ZEHN_LLM_API_KEY: "${ZEHN_LLM_API_KEY:-}"
+    extra_hosts:
+      # Allows Zehn inside Docker to reach host Ollama at http://host.docker.internal:11434/v1
+      - "host.docker.internal:host-gateway"
