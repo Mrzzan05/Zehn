@@ -54,6 +54,7 @@ from reality.provider_errors import ProviderError, ProviderInvalidResponse
 from reality.providers.classification import OpenAICompatibleClassificationProvider
 from reality.providers.openai_compatible import OpenAICompatibleProvider
 from reality.schemas import Observation
+from reality.self_resolution import SelfResolutionProvider
 
 __all__ = [
     "CliInputError",
@@ -336,6 +337,8 @@ def create_runtime(
     provider: Any = None,
     classifier: Any = None,
     audit_path: Path | None = None,
+    self_entity_name: str | None = None,
+    canonicalize_types: bool = False,
 ) -> ZehnRuntime:
     """
     Construct a ZehnRuntime from either an explicit provider, an OpenAI-compatible
@@ -370,6 +373,13 @@ def create_runtime(
         )
     else:
         raise ValueError("Specify one of provider, model, or replay_steps")
+
+    if canonicalize_types or (self_entity_name and self_entity_name.strip()):
+        built_provider = SelfResolutionProvider(
+            built_provider,
+            self_entity_name=self_entity_name,
+            canonicalize_types=canonicalize_types,
+        )
 
     return ZehnRuntime(
         provider=built_provider,

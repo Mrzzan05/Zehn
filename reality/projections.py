@@ -281,22 +281,27 @@ def detect_fragmentation_candidates(
 ) -> tuple[FragmentationCandidate, ...]:
     """
     Surface potential entity-fragmentation clusters without altering Reality.
-    Groups distinct entities of the same entity_type that share an identical
-    normalized label (case/whitespace/Persian-letter/ZWNJ normalization).
+    Groups distinct entities of the same entity_type (case-insensitive) that
+    share an identical normalized label (case/whitespace/Persian-letter/ZWNJ
+    normalization).
     """
     buckets: dict[tuple[str, str], list[Entity]] = {}
     for entity in snapshot.entities:
         if entity.id is None:
             continue
-        key = (entity.entity_type, normalize_entity_label(entity.name))
+        key = (entity.entity_type.strip().casefold(), normalize_entity_label(entity.name))
         buckets.setdefault(key, []).append(entity)
 
     candidates: list[FragmentationCandidate] = []
-    for (entity_type, norm_key), group in sorted(buckets.items()):
+    for (_type_fold, norm_key), group in sorted(buckets.items()):
         if len(group) > 1:
+            canonical_type = next(
+                (e.entity_type for e in group if e.entity_type[:1].isupper()),
+                group[0].entity_type,
+            )
             candidates.append(
                 FragmentationCandidate(
-                    entity_type=entity_type,
+                    entity_type=canonical_type,
                     entity_ids=tuple(e.id for e in group if e.id is not None),
                     names=tuple(e.name for e in group),
                     normalized_key=norm_key,

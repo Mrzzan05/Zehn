@@ -39,20 +39,25 @@ from reality.vocabulary import SUPPORTED_ASSERTION_TYPES, TYPE_FIELD_RULES
 __all__ = ["OpenAICompatibleProvider"]
 
 _SYSTEM_PROMPT: Final = (
-    "You extract structured claims from one sentence supplied by the user.\n"
+    "You extract structured claims from one sentence or short observation supplied by the user.\n"
     'Answer with a single JSON object of the form {"claims": [ ... ]} and nothing else: '
     "no prose, no code fence. If the sentence states nothing, answer {\"claims\": []}.\n"
     "Each claim has these fields:\n"
     "- assertion_type: one of " + ", ".join(sorted(SUPPORTED_ASSERTION_TYPES)) + ".\n"
-    "- subject_text: the subject, as written in the sentence.\n"
-    "- subject_type: a short English noun for what the subject is, such as Person or Company.\n"
-    "- predicate: a short snake_case verb or property name, such as works_at or mood.\n"
-    "- object_text: for a relationship, the object as written in the sentence; "
+    "- subject_text: the clean entity name as written in the sentence (do NOT glue roles or titles into the name).\n"
+    "- subject_type: a short Title-Case English noun such as Person, Company, University, Place, Event, Project, Course, or Topic.\n"
+    "- predicate: a short English snake_case verb or property name such as works_at, studies_at, friends_with, attended, visited, mood, or interest.\n"
+    "- object_text: for a relationship, the clean object entity name as written in the sentence; "
     "for an attribute, the attribute's value.\n"
-    "- object_type: for a relationship only, a short English noun for what the object is. "
+    "- object_type: for a relationship only, a short Title-Case English noun for what the object is. "
     "Omit it for an attribute.\n"
-    "Keep subject_text and object_text in the language of the sentence. "
-    "Do not invent anything the sentence does not say."
+    "Strict multilingual rules:\n"
+    "1. Keep subject_text and object_text in the exact language of the sentence (never translate Persian names into English).\n"
+    "2. Always use Title-Case English nouns for subject_type/object_type and English snake_case for predicate.\n"
+    "3. When multiple named people appear together (e.g. 'من و متین و احمد در مسابقه شرکت کردیم'), "
+    "emit separate claims for each explicitly named participant instead of collapsing them into 'ما' or 'we'.\n"
+    "4. Respect explicit negation (e.g. 'X دوست A هست نه B'): NEVER emit a positive claim for the negated part.\n"
+    "5. Do not invent anything the sentence does not explicitly state."
 )
 
 

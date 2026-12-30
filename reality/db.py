@@ -136,6 +136,45 @@ def initialize_database() -> None:
             )
         """)
 
+        # --- Phase D (v2) User-Approved Curation Tables ---
+        # Strictly append-only audit logs for user-invoked manual merges
+        # (reversible via Undo) and non-destructive assertion retractions.
+        # Raw observations and assertions are NEVER deleted or overwritten.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS entity_merges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_entity_id INTEGER NOT NULL,
+                target_entity_id INTEGER NOT NULL,
+                source_snapshot_json TEXT NOT NULL,
+                moved_relationships_json TEXT NOT NULL,
+                target_prev_attributes_json TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                merged_at TEXT NOT NULL,
+                undone_at TEXT DEFAULT NULL
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS assertion_retractions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                assertion_id INTEGER NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                retracted_at TEXT NOT NULL,
+                restored_at TEXT DEFAULT NULL,
+                FOREIGN KEY (assertion_id) REFERENCES assertions(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_assertion_retractions_assertion_id "
+            "ON assertion_retractions(assertion_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entity_merges_target_entity_id "
+            "ON entity_merges(target_entity_id)"
+        )
+
         # --- Indexes ---
         # Only added where they support a lookup Zehn actually needs:
         # tracing assertions back to their observation, tracing

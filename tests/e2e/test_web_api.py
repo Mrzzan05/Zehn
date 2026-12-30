@@ -146,8 +146,10 @@ def test_health_and_bilingual_read_only_search():
     assert health.status_code == 200
     hbody = health.json()
     assert hbody["status"] == "ok"
-    assert hbody["api_version"] == "0.6.0"
+    assert hbody["api_version"] == "0.7.0"
     assert hbody["core_tag"] == "v1.0-thesis"
+    assert hbody["async_jobs_enabled"] is True
+    assert hbody["curation_enabled"] is True
     assert hbody["default_model"] == "gemma3:4b"
     assert hbody["default_voice_provider"] == "auto"
     provider_ids = {p["id"] for p in hbody["voice_providers"]}
@@ -355,3 +357,120 @@ def test_voice_transcribe_preview_classify_and_one_shot_voice_ingest(monkeypatch
     assert ing_body["snapshot"]["counts"]["relationships"] == 1
     assert secret not in json.dumps(ing_body)
     assert secret not in json.dumps(client.get("/api/logs").json())
+
+
+def test_async_ingest_idempotency_progress_and_curation_endpoints():
+    import time as _time
+
+    client = TestClient(app)
+    rel = {
+        "assertion_type": "relationship",
+        "subject_text": "من",
+        "subject_type": "person",
+        "predicate": "visited",
+        "object_text": "کافه",
+        "object_type": "location",
+    }
+
+    with StubLLMServer() as server:
+        server.add_json(chat_completion(json.dumps({"claims": [rel]})))
+        start = client.post(
+            "/api/ingest/async",
+            json={
+                "text": "من رفتم کافه",
+                "mode": "llm",
+                "model": "qwen-stub",
+                "base_url": server.base_url,
+                "self_entity_name": "مهرسان",
+                "client_request_id": "req-idempotent-1",
+            },
+        )
+        assert start.status_code == 200
+        job_id = start.json()["job_id"]
+
+        # Duplicate client_request_id returns the exact same job (no second LLM call).
+        dup = client.post(
+            "/api/ingest/async",
+            json={
+                "text": "من رفتم کافه",
+                "mode": "llm",
+                "model": "qwen-stub",
+                "base_url": server.base_url,
+                "self_entity_name": "مهرسان",
+                "client_request_id": "req-idempotent-1",
+            },
+        )
+        assert dup.status_code == 200
+        assert dup.json()["job_id"] == job_id
+
+        # Poll until completion
+        body = None
+        for _ in range(50):
+            poll = client.get(f"/api/jobs/{job_id}")
+            assert poll.status_code == 200
+            body = poll.json()
+            if body["status"] in ("completed", "failed"):
+                break
+            _time.sleep(0.05)
+
+        assert body is not None
+        assert body["status"] == "completed"
+        assert body["progress_percent"] == 100
+        assert len(server.requests) == 1
+        snap = body["result"]["snapshot"]
+        assert snap["counts"]["observations"] == 1
+        names = {n["name"]: n["entity_type"] for n in snap["graph"]["nodes"]}
+        assert names == {"مهرسان": "Person", "کافه": "Location"}
+
+    # Add a second entity to test manual merge + undo + assertion retraction via HTTP
+    res2 = client.post(
+        "/api/ingest",
+        json={
+            "text": "Mehrsan lives in Urmia",
+            "mode": "replay",
+            "replay_claims": [
+                {
+                    "assertion_type": "attribute",
+                    "subject_text": "Mehrsan",
+                    "subject_type": "Person",
+                    "predicate": "city",
+                    "object_text": "Urmia",
+                }
+            ],
+        },
+    )
+    assert res2.status_code == 200
+    snap2 = res2.json()["snapshot"]
+    by_name = {n["name"]: n["id"] for n in snap2["graph"]["nodes"]}
+
+    merged = client.post(
+        "/api/entities/merge",
+        json={
+            "source_entity_id": by_name["Mehrsan"],
+            "target_entity_id": by_name["مهرسان"],
+            "reason": "Same person",
+        },
+    )
+    assert merged.status_code == 200
+    merge_id = merged.json()["merge"]["id"]
+    assert merged.json()["snapshot"]["counts"]["entities"] == 2
+
+    undone = client.post(f"/api/entities/merge/{merge_id}/undo")
+    assert undone.status_code == 200
+    assert undone.json()["snapshot"]["counts"]["entities"] == 3
+
+    # Retract and restore assertion
+    assertion_id = snap2["timeline"][-1]["assertions"][0]["id"]
+    retracted = client.post(f"/api/assertions/{assertion_id}/retract", json={"reason": "test"})
+    assert retracted.status_code == 200
+    retraction_id = retracted.json()["retraction"]["id"]
+    assert retracted.json()["snapshot"]["counts"]["assertions"] == 1
+
+    restored = client.post(f"/api/assertions/retractions/{retraction_id}/restore")
+    assert restored.status_code == 200
+    assert restored.json()["snapshot"]["counts"]["assertions"] == 2
+
+    hist = client.get("/api/curation/history")
+    assert hist.status_code == 200
+    assert len(hist.json()["merges"]) == 1
+    assert len(hist.json()["retractions"]) == 1
