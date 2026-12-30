@@ -26,8 +26,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.HideSource
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -76,9 +80,11 @@ fun EntityProfileScreen(
     onBack: () -> Unit,
     onOpenEntity: (Int) -> Unit,
     onOpenTrace: (Int) -> Unit,
+    onRetractAssertion: (assertionId: Int, label: String) -> Unit = { _, _ -> },
 ) {
     val colors = MaterialTheme.colorScheme
     val semantic = ZehnTheme.semantic
+    var pendingRetract by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
     Column(
         modifier = Modifier
@@ -323,7 +329,10 @@ fun EntityProfileScreen(
                         } else {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 profile.attributes.forEachIndexed { idx, attr ->
-                                    AttributeEvolutionRow(attr)
+                                    AttributeEvolutionRow(
+                                        attr = attr,
+                                        onRequestRetract = { aid, label -> pendingRetract = aid to label },
+                                    )
                                     if (idx < profile.attributes.lastIndex) {
                                         HorizontalDivider(
                                             modifier = Modifier.padding(horizontal = ZehnSpacing.lg),
@@ -365,6 +374,9 @@ fun EntityProfileScreen(
                                             onOpenEntity(if (isOut) rel.targetEntityId else rel.sourceEntityId)
                                         },
                                         onOpenTrace = { onOpenTrace(rel.relationshipId) },
+                                        onRequestRetract = {
+                                            pendingRetract = rel.assertionId to "${rel.sourceEntityName} · ${rel.relationType} · ${rel.targetEntityName}"
+                                        },
                                     )
                                     if (idx < allRels.lastIndex) {
                                         HorizontalDivider(
@@ -449,6 +461,34 @@ fun EntityProfileScreen(
             }
         }
     }
+
+    pendingRetract?.let { (assertionId, label) ->
+        AlertDialog(
+            onDismissRequest = { pendingRetract = null },
+            title = { Text("لغو غیرتخریبی ادعا") },
+            text = {
+                Text(
+                    text = "ادعای «$label» از پروفایل و گراف پنهان می‌شود، اما مشاهدهٔ اصلی در تاریخچه دست‌نخورده باقی می‌ماند و قابل بازیابی است.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRetract = null
+                        onRetractAssertion(assertionId, label)
+                    },
+                ) {
+                    Text("تأیید و پنهان‌کردن")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRetract = null }) {
+                    Text("انصراف")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -499,7 +539,10 @@ private fun ProfileStatTile(label: String, value: String, modifier: Modifier = M
 }
 
 @Composable
-private fun AttributeEvolutionRow(attr: AttributeProvenanceDto) {
+private fun AttributeEvolutionRow(
+    attr: AttributeProvenanceDto,
+    onRequestRetract: (Int, String) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val semantic = ZehnTheme.semantic
     var expanded by remember(attr.key) { mutableStateOf(attr.history.size > 1) }
@@ -534,11 +577,24 @@ private fun AttributeEvolutionRow(attr: AttributeProvenanceDto) {
                     color = colors.onSurface,
                 )
             }
-            if (attr.history.size > 1) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
-                ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+            ) {
+                attr.latestAssertionId?.let { aid ->
+                    IconButton(
+                        onClick = { onRequestRetract(aid, "${attr.key}: ${attr.currentValue.displayString()}") },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.HideSource,
+                            contentDescription = "لغو ادعا",
+                            tint = semantic.mutedText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (attr.history.size > 1) {
                     Surface(
                         shape = CircleShape,
                         color = colors.primaryContainer,
@@ -561,7 +617,7 @@ private fun AttributeEvolutionRow(attr: AttributeProvenanceDto) {
 
         if (attr.latestObservationText != null) {
             Text(
-                text = "منبع Obs #${attr.latestObservationId}: «${attr.latestObservationText}»",
+                text = "\u2066Obs #${attr.latestObservationId}\u2069: «${attr.latestObservationText}»",
                 style = MaterialTheme.typography.bodySmall,
                 color = semantic.mutedText,
             )
@@ -605,6 +661,7 @@ private fun ProfileRelationshipRow(
     isOutgoing: Boolean,
     onOpenCounterpart: () -> Unit,
     onOpenTrace: () -> Unit,
+    onRequestRetract: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val semantic = ZehnTheme.semantic
@@ -652,19 +709,35 @@ private fun ProfileRelationshipRow(
                 }
             }
 
-            Surface(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenTrace),
-                shape = CircleShape,
-                color = semantic.truthContainer,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
             ) {
-                Text(
-                    text = "منبع #${rel.relationshipId}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = semantic.truthAccent,
-                    modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs + 2.dp),
-                )
+                IconButton(
+                    onClick = onRequestRetract,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HideSource,
+                        contentDescription = "لغو ادعا",
+                        tint = semantic.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenTrace),
+                    shape = CircleShape,
+                    color = semantic.truthContainer,
+                ) {
+                    Text(
+                        text = "منبع #${rel.relationshipId}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.truthAccent,
+                        modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs + 2.dp),
+                    )
+                }
             }
         }
 
@@ -680,7 +753,7 @@ private fun ProfileRelationshipRow(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = "Obs #${rel.observationId}: «${rel.observationText}»",
+                    text = "\u2066Obs #${rel.observationId}\u2069: «${rel.observationText}»",
                     style = MaterialTheme.typography.bodySmall,
                     color = semantic.mutedText,
                 )

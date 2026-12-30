@@ -1,5 +1,8 @@
 package com.zehn.app.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Event
@@ -36,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -43,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,17 +59,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.zehn.app.data.ClientSettings
 import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.TraceResponse
+import com.zehn.app.ui.ActiveProcessingJob
+import com.zehn.app.ui.CurationNotice
 import com.zehn.app.ui.theme.ZehnSpacing
 import com.zehn.app.ui.theme.ZehnTheme
 import com.zehn.app.ui.theme.toPersianDigits
@@ -327,7 +337,6 @@ fun SettingsDialog(
     geminiEnvKeyConfigured: Boolean,
     onDismiss: () -> Unit,
     onSave: (ClientSettings) -> Unit,
-    onSeedDemo: () -> Unit,
     onLaunchOnboarding: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -585,8 +594,8 @@ fun SettingsDialog(
                     }
 
                     SettingsToggleRow(
-                        title = "پیش‌نمایش پیش از ثبت (Git-style)",
-                        subtitle = "بررسی/ویرایش متن و شاخهٔ فرعی پیش از ثبت در واقعیت",
+                        title = "بازبینی متن پیش از ثبت",
+                        subtitle = "امکان ویرایش متن صوتی قبل از ارسال به موتور واقعیت",
                         checked = previewBeforeCommit,
                         onCheckedChange = { previewBeforeCommit = it },
                     )
@@ -634,48 +643,167 @@ fun SettingsDialog(
 
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
 
+                Button(
+                    onClick = {
+                        onSave(
+                            current.copy(
+                                serverUrl = serverUrl,
+                                model = model,
+                                llmBaseUrl = llmBaseUrl,
+                                apiKey = apiKey,
+                                classifyEnabled = classifyEnabled,
+                                voiceProvider = voiceProvider,
+                                voiceLanguage = voiceLanguage,
+                                whisperModel = whisperModel,
+                                noiseReductionEnabled = noiseReductionEnabled,
+                                previewBeforeCommit = previewBeforeCommit,
+                                developerMode = developerMode,
+                                selfEntityName = selfEntityName,
+                            ),
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                ) {
+                    Text("ذخیرهٔ تنظیمات")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveProcessingPill(
+    job: ActiveProcessingJob,
+    onExpand: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = ZehnTheme.semantic
+    val pct = job.progressPercent.coerceIn(0, 100)
+    val animatedFraction by animateFloatAsState(
+        targetValue = pct / 100f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessLow,
+        ),
+        label = "pill_progress",
+    )
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ZehnSpacing.screenHorizontal, vertical = ZehnSpacing.xs)
+            .clip(MaterialTheme.shapes.large)
+            .clickable(onClick = onExpand),
+        shape = MaterialTheme.shapes.large,
+        color = if (job.isReconnecting) semantic.warningContainer else colors.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.sm + 2.dp),
+            verticalArrangement = Arrangement.spacedBy(ZehnSpacing.xs + 2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
                 ) {
-                    OutlinedButton(
-                        onClick = onSeedDemo,
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
-                    ) {
-                        Text("دادهٔ نمایشی")
-                    }
-                    Button(
-                        onClick = {
-                            onSave(
-                                current.copy(
-                                    serverUrl = serverUrl,
-                                    model = model,
-                                    llmBaseUrl = llmBaseUrl,
-                                    apiKey = apiKey,
-                                    classifyEnabled = classifyEnabled,
-                                    voiceProvider = voiceProvider,
-                                    voiceLanguage = voiceLanguage,
-                                    whisperModel = whisperModel,
-                                    noiseReductionEnabled = noiseReductionEnabled,
-                                    previewBeforeCommit = previewBeforeCommit,
-                                    developerMode = developerMode,
-                                    selfEntityName = selfEntityName,
-                                ),
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                    ) {
-                        Text("ذخیرهٔ تنظیمات")
-                    }
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (job.isReconnecting) semantic.warningAccent else colors.primary),
+                    )
+                    Text(
+                        text = job.stageLabel.ifBlank { job.title },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                Spacer(Modifier.width(ZehnSpacing.sm))
+                Text(
+                    text = "${pct.toPersianDigits()}٪ · ${(job.elapsedMs / 1000L).toInt().toPersianDigits()}ث",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (job.isReconnecting) semantic.warningAccent else colors.primary,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { animatedFraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape),
+                color = if (job.isReconnecting) semantic.warningAccent else colors.primary,
+                trackColor = colors.surfaceContainerLowest,
+                strokeCap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun CurationUndoBanner(
+    notice: CurationNotice,
+    busy: Boolean,
+    onUndoMerge: () -> Unit,
+    onRestoreRetraction: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = ZehnTheme.semantic
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ZehnSpacing.screenHorizontal, vertical = ZehnSpacing.xs),
+        shape = MaterialTheme.shapes.large,
+        color = semantic.truthContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                start = ZehnSpacing.md,
+                end = ZehnSpacing.xs,
+                top = ZehnSpacing.xs,
+                bottom = ZehnSpacing.xs,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+        ) {
+            Text(
+                text = notice.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (notice.undoMergeIds.isNotEmpty()) {
+                TextButton(enabled = !busy, onClick = onUndoMerge) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("بازگردانی")
+                }
+            } else if (notice.restoreRetractionId != null) {
+                TextButton(enabled = !busy, onClick = onRestoreRetraction) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("بازیابی")
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "بستن", modifier = Modifier.size(18.dp))
             }
         }
     }

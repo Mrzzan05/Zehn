@@ -9,6 +9,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,8 +58,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.zehn.app.ui.ConnectionState
 import com.zehn.app.ui.MainTab
 import com.zehn.app.ui.TimelineSubTab
-import com.zehn.app.ui.VoiceCaptureStage
 import com.zehn.app.ui.ZehnViewModel
+import com.zehn.app.ui.components.CurationUndoBanner
+import com.zehn.app.ui.components.LiveProcessingPill
 import com.zehn.app.ui.components.ProvenanceSheet
 import com.zehn.app.ui.components.SettingsDialog
 import com.zehn.app.ui.components.VoiceCaptureSheet
@@ -123,7 +129,7 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
     }
 
     BackHandler(
-        enabled = ui.voice.stage != VoiceCaptureStage.IDLE ||
+        enabled = ui.showVoiceSheet ||
             ui.currentEntityId != null ||
             ui.activeTab != MainTab.HOME ||
             ui.activeTrace != null ||
@@ -234,76 +240,118 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
             }
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (ui.currentEntityId != null) {
-                EntityProfileScreen(
-                    profile = ui.activeProfile,
-                    isLoading = ui.isLoadingProfile,
-                    snapshot = ui.snapshot,
-                    onBack = { vm.navigateBack() },
-                    onOpenEntity = { vm.openEntity(it) },
-                    onOpenTrace = { vm.openTrace(it) },
-                )
-            } else {
-                when (ui.activeTab) {
-                    MainTab.HOME -> HomeScreen(
-                        ui = ui,
-                        onDraftChanged = vm::updateDraftText,
-                        onSendDraft = vm::ingestDraft,
-                        onRecordTapped = requestVoiceCapture,
-                        onDismissVoiceNotice = vm::dismissVoiceNotice,
-                        onDismissLastIngest = vm::dismissLastIngest,
-                        onOpenCategory = vm::openRealityCategory,
-                        onOpenEntityById = vm::openEntity,
-                        onOpenEntityByName = vm::openEntityByName,
-                        onOpenSearch = { vm.selectTab(MainTab.SEARCH) },
-                        onOpenLogs = vm::openLogs,
+            AnimatedVisibility(
+                visible = ui.showPinnedProgressPill,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                ui.activeJob?.let { job ->
+                    LiveProcessingPill(
+                        job = job,
+                        onExpand = vm::expandActiveProcessing,
                     )
+                }
+            }
 
-                    MainTab.REALITY -> RealityScreen(
-                        ui = ui,
-                        onSubTabSelected = vm::setRealitySubTab,
-                        onCategorySelected = vm::setCategoryFilter,
-                        onOpenEntity = vm::openEntity,
-                        onOpenTrace = vm::openTrace,
-                        onOpenFragmentationTab = {
-                            vm.setTimelineSubTab(TimelineSubTab.FRAGMENTATION)
-                            vm.selectTab(MainTab.TIMELINE)
-                        },
+            AnimatedVisibility(
+                visible = ui.curationNotice != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                ui.curationNotice?.let { notice ->
+                    CurationUndoBanner(
+                        notice = notice,
+                        busy = ui.isCurating,
+                        onUndoMerge = vm::undoLastMerge,
+                        onRestoreRetraction = vm::restoreLastRetraction,
+                        onDismiss = vm::dismissCurationNotice,
                     )
+                }
+            }
 
-                    MainTab.TIMELINE -> TimelineAuditScreen(
-                        ui = ui,
-                        onSubTabSelected = vm::setTimelineSubTab,
-                        onOpenEntityById = vm::openEntity,
-                        onOpenEntityByName = vm::openEntityByName,
-                        onClearLogs = vm::clearLogs,
-                        onFormatLogsForClipboard = vm::formatLogsForClipboard,
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+            ) {
+                if (ui.currentEntityId != null) {
+                    EntityProfileScreen(
+                        profile = ui.activeProfile,
+                        isLoading = ui.isLoadingProfile,
+                        snapshot = ui.snapshot,
+                        onBack = { vm.navigateBack() },
+                        onOpenEntity = { vm.openEntity(it) },
+                        onOpenTrace = { vm.openTrace(it) },
+                        onRetractAssertion = vm::retractAssertionManual,
                     )
+                } else {
+                    when (ui.activeTab) {
+                        MainTab.HOME -> HomeScreen(
+                            ui = ui,
+                            onDraftChanged = vm::updateDraftText,
+                            onSendDraft = vm::ingestDraft,
+                            onRecordTapped = requestVoiceCapture,
+                            onDismissVoiceNotice = vm::dismissVoiceNotice,
+                            onDismissLastIngest = vm::dismissLastIngest,
+                            onRetryOutbox = vm::retryOutbox,
+                            onRemoveOutboxEntry = vm::removeOutboxEntry,
+                            onOpenCategory = vm::openRealityCategory,
+                            onOpenEntityById = vm::openEntity,
+                            onOpenEntityByName = vm::openEntityByName,
+                            onOpenSearch = { vm.selectTab(MainTab.SEARCH) },
+                            onOpenLogs = vm::openLogs,
+                        )
 
-                    MainTab.SEARCH -> SearchScreen(
-                        ui = ui,
-                        onQueryChanged = vm::updateSearchQuery,
-                        onSelectRecentQuery = vm::selectRecentSearch,
-                        onClearRecentQueries = vm::clearRecentSearches,
-                        onOpenEntity = vm::openEntity,
-                        onOpenTrace = vm::openTrace,
-                    )
+                        MainTab.REALITY -> RealityScreen(
+                            ui = ui,
+                            onSubTabSelected = vm::setRealitySubTab,
+                            onCategorySelected = vm::setCategoryFilter,
+                            onOpenEntity = vm::openEntity,
+                            onOpenTrace = vm::openTrace,
+                            onOpenFragmentationTab = {
+                                vm.setTimelineSubTab(TimelineSubTab.FRAGMENTATION)
+                                vm.selectTab(MainTab.TIMELINE)
+                            },
+                        )
+
+                        MainTab.TIMELINE -> TimelineAuditScreen(
+                            ui = ui,
+                            onSubTabSelected = vm::setTimelineSubTab,
+                            onOpenEntityById = vm::openEntity,
+                            onOpenEntityByName = vm::openEntityByName,
+                            onMergeEntities = vm::mergeEntitiesManual,
+                            onClearLogs = vm::clearLogs,
+                            onFormatLogsForClipboard = vm::formatLogsForClipboard,
+                        )
+
+                        MainTab.SEARCH -> SearchScreen(
+                            ui = ui,
+                            onQueryChanged = vm::updateSearchQuery,
+                            onSelectRecentQuery = vm::selectRecentSearch,
+                            onClearRecentQueries = vm::clearRecentSearches,
+                            onOpenEntity = vm::openEntity,
+                            onOpenTrace = vm::openTrace,
+                        )
+                    }
                 }
             }
         }
     }
 
-    if (ui.voice.stage != VoiceCaptureStage.IDLE) {
+    if (ui.showVoiceSheet) {
         VoiceCaptureSheet(
             voice = ui.voice,
+            activeJob = ui.activeJob,
             configuredProvider = ui.settings.voiceProvider,
             noiseReductionEnabled = ui.settings.noiseReductionEnabled,
+            developerMode = ui.settings.developerMode,
             onStopRecording = vm::stopVoiceRecording,
+            onMinimize = vm::minimizeVoiceProcessing,
             onCancel = vm::cancelVoiceCapture,
             onTranscriptChanged = vm::updateVoiceTranscript,
             onToggleCommitClassify = vm::toggleVoiceCommitClassify,
@@ -328,7 +376,6 @@ fun ZehnApp(vm: ZehnViewModel = viewModel()) {
             geminiEnvKeyConfigured = ui.health?.geminiEnvKeyConfigured == true,
             onDismiss = { vm.setSettingsVisible(false) },
             onSave = vm::saveSettings,
-            onSeedDemo = vm::seedBilingualDemo,
             onLaunchOnboarding = vm::launchOnboarding,
         )
     }

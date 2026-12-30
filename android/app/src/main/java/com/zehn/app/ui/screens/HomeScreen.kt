@@ -41,8 +41,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +81,7 @@ import com.zehn.app.data.IngestOutcomeDto
 import com.zehn.app.data.IngestRealityDto
 import com.zehn.app.data.IngestResponse
 import com.zehn.app.data.ObservationDto
+import com.zehn.app.data.PendingOutboxEntry
 import com.zehn.app.data.SnapshotCounts
 import com.zehn.app.data.SnapshotResponse
 import com.zehn.app.data.TelemetryEntryDto
@@ -102,6 +106,8 @@ fun HomeScreen(
     onRecordTapped: () -> Unit,
     onDismissVoiceNotice: () -> Unit,
     onDismissLastIngest: () -> Unit,
+    onRetryOutbox: () -> Unit,
+    onRemoveOutboxEntry: (String) -> Unit,
     onOpenCategory: (EntityCategory) -> Unit,
     onOpenEntityById: (Int) -> Unit,
     onOpenEntityByName: (String, String?) -> Unit,
@@ -141,6 +147,18 @@ fun HomeScreen(
                 onRecordTapped = onRecordTapped,
                 onDismissVoiceNotice = onDismissVoiceNotice,
             )
+        }
+
+        // 1.5 Persistent Offline Outbox (protects long voice/text observations against network drops)
+        if (ui.pendingOutbox.isNotEmpty() && ui.activeJob == null) {
+            item {
+                PendingOutboxSurface(
+                    entries = ui.pendingOutbox,
+                    isRetrying = ui.isRetryingOutbox,
+                    onRetryAll = onRetryOutbox,
+                    onRemove = onRemoveOutboxEntry,
+                )
+            }
         }
 
         // 2. Animated Latest Ingestion Result (spring reveal, zero wall-of-borders)
@@ -290,7 +308,7 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "اولین مشاهدهٔ خود را در بالا بنویسید یا از تنظیمات، نمونهٔ دوزبانه را بارگذاری کنید.",
+                                text = "اولین مشاهدهٔ صوتی یا متنی خود را در بالا ثبت کنید تا نقشهٔ ذهن شما شکل بگیرد.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -930,6 +948,116 @@ private fun ClassificationSideBranchBlock(branch: ClassificationSideBranchDto) {
 }
 
 @Composable
+private fun PendingOutboxSurface(
+    entries: List<PendingOutboxEntry>,
+    isRetrying: Boolean,
+    onRetryAll: () -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = ZehnTheme.semantic
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = MaterialTheme.shapes.large,
+        color = semantic.warningContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(ZehnSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(ZehnSpacing.md),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudOff,
+                        contentDescription = null,
+                        tint = semantic.warningAccent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "صف ارسال آفلاین (${entries.size.toPersianDigits()} مورد محفوظ)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = semantic.warningAccent,
+                        )
+                        Text(
+                            text = "در صورت قطع اینترنت هیچ متنی از دست نمی‌رود",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                Button(
+                    enabled = !isRetrying,
+                    onClick = onRetryAll,
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isRetrying) "در حال ارسال…" else "ارسال مجدد")
+                }
+            }
+
+            entries.take(3).forEach { entry ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = colors.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            start = ZehnSpacing.md,
+                            end = ZehnSpacing.xs,
+                            top = ZehnSpacing.sm,
+                            bottom = ZehnSpacing.sm,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            entry.lastError?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = semantic.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onRemove(entry.clientRequestId) },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "حذف از صف",
+                                tint = semantic.mutedText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TonalTag(
     text: String,
     containerColor: Color,
@@ -1046,6 +1174,8 @@ private fun HomeScreenDarkPreview() {
                 onRecordTapped = {},
                 onDismissVoiceNotice = {},
                 onDismissLastIngest = {},
+                onRetryOutbox = {},
+                onRemoveOutboxEntry = {},
                 onOpenCategory = {},
                 onOpenEntityById = {},
                 onOpenEntityByName = { _, _ -> },
@@ -1073,6 +1203,8 @@ private fun HomeScreenLightPreview() {
                 onRecordTapped = {},
                 onDismissVoiceNotice = {},
                 onDismissLastIngest = {},
+                onRetryOutbox = {},
+                onRemoveOutboxEntry = {},
                 onOpenCategory = {},
                 onOpenEntityById = {},
                 onOpenEntityByName = { _, _ -> },

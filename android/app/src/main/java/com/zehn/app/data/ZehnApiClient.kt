@@ -81,6 +81,45 @@ class ZehnApiClient(
         return postJson("${normalizeServerUrl(serverUrl)}/api/ingest", bodyStr)
     }
 
+    suspend fun startAsyncIngest(serverUrl: String, request: IngestRequestDto): AsyncJobStatusDto {
+        val bodyStr = json.encodeToString(request)
+        return postJson("${normalizeServerUrl(serverUrl)}/api/ingest/async", bodyStr)
+    }
+
+    suspend fun getJobStatus(serverUrl: String, jobId: String): AsyncJobStatusDto =
+        get("${normalizeServerUrl(serverUrl)}/api/jobs/$jobId")
+
+    suspend fun mergeEntities(
+        serverUrl: String,
+        sourceEntityId: Int,
+        targetEntityId: Int,
+        reason: String = "",
+    ): MergeResponse {
+        val bodyStr = json.encodeToString(
+            MergeEntitiesRequestDto(
+                sourceEntityId = sourceEntityId,
+                targetEntityId = targetEntityId,
+                reason = reason,
+            ),
+        )
+        return postJson("${normalizeServerUrl(serverUrl)}/api/entities/merge", bodyStr)
+    }
+
+    suspend fun undoMerge(serverUrl: String, mergeId: Int): MergeResponse =
+        postJson("${normalizeServerUrl(serverUrl)}/api/entities/merge/$mergeId/undo", "{}")
+
+    suspend fun retractAssertion(
+        serverUrl: String,
+        assertionId: Int,
+        reason: String = "",
+    ): RetractResponse {
+        val bodyStr = json.encodeToString(RetractAssertionRequestDto(reason = reason))
+        return postJson("${normalizeServerUrl(serverUrl)}/api/assertions/$assertionId/retract", bodyStr)
+    }
+
+    suspend fun restoreAssertion(serverUrl: String, retractionId: Int): RetractResponse =
+        postJson("${normalizeServerUrl(serverUrl)}/api/assertions/retractions/$retractionId/restore", "{}")
+
     suspend fun previewClassify(
         serverUrl: String,
         request: PreviewClassifyRequestDto,
@@ -145,6 +184,9 @@ class ZehnApiClient(
             .addFormDataPart("classify", settings.classifyEnabled.toString())
         if (settings.apiKey.isNotBlank()) {
             bodyBuilder.addFormDataPart("api_key", settings.apiKey.trim())
+        }
+        if (settings.selfEntityName.isNotBlank()) {
+            bodyBuilder.addFormDataPart("self_entity_name", settings.selfEntityName.trim())
         }
         val url = "${normalizeServerUrl(serverUrl)}/api/ingest/voice"
         val request = try {

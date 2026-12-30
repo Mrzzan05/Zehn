@@ -10,6 +10,8 @@ import com.zehn.app.data.EntityProfileDto
 import com.zehn.app.data.HealthResponse
 import com.zehn.app.data.IngestRequestDto
 import com.zehn.app.data.IngestResponse
+import com.zehn.app.data.PendingOutboxEntry
+import com.zehn.app.data.PendingOutboxStore
 import com.zehn.app.data.PreviewClassifyRequestDto
 import com.zehn.app.data.SearchResponse
 import com.zehn.app.data.SettingsStore
@@ -17,11 +19,13 @@ import com.zehn.app.data.SnapshotResponse
 import com.zehn.app.data.TelemetryEntryDto
 import com.zehn.app.data.TraceResponse
 import com.zehn.app.data.ZehnApiClient
+import com.zehn.app.data.ZehnApiException
 import com.zehn.app.data.localSearchSnapshot
 import com.zehn.app.data.normalizeServerUrl
 import com.zehn.app.voice.AndroidSpeechFallback
 import com.zehn.app.voice.WavAudioRecorder
 import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,8 +58,27 @@ enum class VoiceCaptureStage {
     ERROR,
 }
 
+data class ActiveProcessingJob(
+    val clientRequestId: String,
+    val serverJobId: String? = null,
+    val title: String,
+    val previewText: String,
+    val stageLabel: String,
+    val progressPercent: Int,
+    val elapsedMs: Long = 0L,
+    val isVoice: Boolean = false,
+    val isReconnecting: Boolean = false,
+)
+
+data class CurationNotice(
+    val message: String,
+    val undoMergeIds: List<Int> = emptyList(),
+    val restoreRetractionId: Int? = null,
+)
+
 data class VoiceCaptureState(
     val stage: VoiceCaptureStage = VoiceCaptureStage.IDLE,
+    val isMinimized: Boolean = false,
     val amplitude: Float = 0f,
     val waveform: List<Float> = List(28) { 0.08f },
     val elapsedMs: Long = 0L,
@@ -114,6 +137,11 @@ data class ZehnUiState(
     val bannerError: String? = null,
     val voiceStatusMessage: String? = null,
     val voice: VoiceCaptureState = VoiceCaptureState(),
+    val activeJob: ActiveProcessingJob? = null,
+    val pendingOutbox: List<PendingOutboxEntry> = emptyList(),
+    val isRetryingOutbox: Boolean = false,
+    val curationNotice: CurationNotice? = null,
+    val isCurating: Boolean = false,
 
     val clientLogs: List<DiagnosticLogEntry> = emptyList(),
     val serverLogs: List<TelemetryEntryDto> = emptyList(),
@@ -140,10 +168,15 @@ data class ZehnUiState(
 ) {
     val currentEntityId: Int? get() = entityBackStack.lastOrNull()
     val errorLogCount: Int get() = clientLogs.count { it.status == "failed" }
+    val showVoiceSheet: Boolean
+        get() = voice.stage != VoiceCaptureStage.IDLE && !voice.isMinimized
+    val showPinnedProgressPill: Boolean
+        get() = activeJob != null && (voice.isMinimized || !activeJob.isVoice || voice.stage == VoiceCaptureStage.IDLE)
 }
 
 class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = SettingsStore(application)
+    private val outboxStore = PendingOutboxStore(application)
     private val api = ZehnApiClient()
     private val recorder = WavAudioRecorder()
     private val androidSpeech = AndroidSpeechFallback(application)
@@ -152,6 +185,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.load().let { loaded ->
             ZehnUiState(
                 settings = loaded,
+                pendingOutbox = outboxStore.loadAll(),
                 recentSearches = settingsStore.loadRecentSearches(),
                 showOnboarding = !loaded.onboardingCompleted,
             )
@@ -162,6 +196,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var recorderObserveJob: Job? = null
     private var speechTimerJob: Job? = null
+    private var transcribingProgressJob: Job? = null
     private var localLogSeq = 0
 
     init {
@@ -171,6 +206,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         recorderObserveJob?.cancel()
         speechTimerJob?.cancel()
+        transcribingProgressJob?.cancel()
         recorder.cancel()
         androidSpeech.stop()
         super.onCleared()
@@ -220,6 +256,10 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                         clientRttMs = rttMs,
                     ),
                 )
+                // Auto-recover any pending offline observations once server is back online
+                if (_ui.value.pendingOutbox.isNotEmpty() && _ui.value.activeJob == null) {
+                    retryOutbox()
+                }
             } catch (e: Exception) {
                 val rttMs = (System.nanoTime() - t0) / 1_000_000.0
                 _ui.update {
@@ -254,85 +294,324 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         val text = _ui.value.draftText.trim()
         if (text.isEmpty() || _ui.value.isIngesting) return
         val cfg = _ui.value.settings
+        val entry = PendingOutboxEntry(
+            clientRequestId = UUID.randomUUID().toString(),
+            text = text,
+            createdAtIso = Instant.now().toString(),
+            classify = cfg.classifyEnabled,
+        )
+        val updatedOutbox = outboxStore.upsert(entry)
+        _ui.update {
+            it.copy(
+                draftText = "",
+                pendingOutbox = updatedOutbox,
+                bannerError = null,
+                voiceStatusMessage = null,
+            )
+        }
         viewModelScope.launch {
-            val t0 = System.nanoTime()
-            _ui.update { it.copy(isIngesting = true, bannerError = null, voiceStatusMessage = null) }
+            executeResilientIngest(entry = entry, isVoice = false)
+        }
+    }
+
+    fun retryOutbox() {
+        if (_ui.value.isRetryingOutbox || _ui.value.activeJob != null) return
+        val queue = outboxStore.loadAll()
+        if (queue.isEmpty()) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isRetryingOutbox = true, bannerError = null) }
             try {
-                val response = api.ingest(
-                    serverUrl = cfg.serverUrl,
-                    request = IngestRequestDto(
-                        text = text,
-                        mode = "llm",
-                        model = cfg.model,
-                        baseUrl = cfg.llmBaseUrl,
-                        apiKey = cfg.apiKey.trim().ifEmpty { null },
-                        classify = cfg.classifyEnabled,
-                    ),
-                )
-                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
-                val tel = response.telemetry
-                val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
-                _ui.update {
-                    it.copy(
-                        isIngesting = false,
-                        draftText = "",
-                        lastIngest = response,
-                        lastIngestClientRttMs = rttMs,
-                        snapshot = response.snapshot,
-                        serverLogs = logsRes?.logs ?: it.serverLogs,
-                        connectionState = ConnectionState.CONNECTED,
-                    )
+                for (entry in queue) {
+                    val ok = executeResilientIngest(entry = entry, isVoice = entry.voiceProvider != null)
+                    if (!ok) break // Stop draining if connection dropped again
                 }
-                appendClientLog(
-                    DiagnosticLogEntry(
-                        id = "c-${++localLogSeq}",
-                        timestampIso = tel?.timestamp?.ifBlank { Instant.now().toString() }
-                            ?: Instant.now().toString(),
-                        source = "client+server",
-                        event = tel?.event ?: "ingest_text",
-                        status = response.reality.status,
-                        model = tel?.model?.ifBlank { cfg.model } ?: cfg.model,
-                        providerUrl = tel?.providerUrl?.ifBlank { cfg.llmBaseUrl } ?: cfg.llmBaseUrl,
-                        observationId = response.reality.observation?.id,
-                        detail = text.take(80),
-                        clientRttMs = rttMs,
-                        serverTotalMs = tel?.totalMs,
-                        sttMs = tel?.sttMs,
-                        extractionMs = tel?.extractionMs,
-                        classificationMs = tel?.classificationMs,
-                        acceptedCount = response.reality.outcomes.size,
-                        dropsCount = response.reality.normalizationDrops + response.reality.validationDrops,
-                        providerAttempts = response.reality.providerAttempts,
-                        error = response.reality.error,
-                    ),
-                )
-            } catch (e: Exception) {
-                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
-                _ui.update {
-                    it.copy(
-                        isIngesting = false,
-                        bannerError = e.message ?: "Failed to submit observation",
-                    )
-                }
-                appendClientLog(
-                    DiagnosticLogEntry(
-                        id = "c-${++localLogSeq}",
-                        timestampIso = Instant.now().toString(),
-                        source = "client",
-                        event = "ingest_text",
-                        status = "failed",
-                        model = cfg.model,
-                        providerUrl = cfg.llmBaseUrl,
-                        detail = text.take(80),
-                        clientRttMs = rttMs,
-                        error = e.message ?: "Failed to submit observation",
-                    ),
-                )
+            } finally {
+                _ui.update { it.copy(isRetryingOutbox = false) }
             }
         }
     }
 
-    // --- Phase B: Voice Capture, Pluggable STT & Git-Commit Preview Pipeline ---
+    fun removeOutboxEntry(clientRequestId: String) {
+        val updated = outboxStore.remove(clientRequestId)
+        _ui.update { it.copy(pendingOutbox = updated) }
+    }
+
+    /**
+     * Submits or recovers a single [PendingOutboxEntry] using server-side async
+     * jobs (`POST /api/ingest/async` + `GET /api/jobs/{id}`) with real percentage
+     * progress tracking, automatic mid-flight reconnect recovery, and zero data loss.
+     */
+    private suspend fun executeResilientIngest(
+        entry: PendingOutboxEntry,
+        isVoice: Boolean,
+    ): Boolean {
+        val cfg = _ui.value.settings
+        val t0 = System.nanoTime()
+        var currentEntry = entry
+
+        _ui.update {
+            it.copy(
+                isIngesting = true,
+                activeJob = ActiveProcessingJob(
+                    clientRequestId = entry.clientRequestId,
+                    serverJobId = entry.serverJobId,
+                    title = if (isVoice) "ثبت مشاهدهٔ صوتی" else "ثبت مشاهدهٔ متنی",
+                    previewText = entry.text.take(64),
+                    stageLabel = "ارسال به سرور ذهن…",
+                    progressPercent = 12,
+                    elapsedMs = 0L,
+                    isVoice = isVoice,
+                ),
+            )
+        }
+
+        val request = IngestRequestDto(
+            text = entry.text,
+            mode = "llm",
+            model = cfg.model,
+            baseUrl = cfg.llmBaseUrl,
+            apiKey = cfg.apiKey.trim().ifEmpty { null },
+            classify = entry.classify,
+            sttMs = entry.sttMs,
+            voiceProvider = entry.voiceProvider,
+            selfEntityName = cfg.selfEntityName.trim().ifEmpty { null },
+            clientRequestId = entry.clientRequestId,
+        )
+
+        var response: IngestResponse? = null
+        var failureMessage: String? = null
+        var retryableNetworkDrop = false
+
+        try {
+            // 1. If we already have a serverJobId from an earlier interrupted attempt, poll it first!
+            var jobId = currentEntry.serverJobId
+            if (jobId != null) {
+                val probe = runCatching { api.getJobStatus(cfg.serverUrl, jobId) }.getOrNull()
+                if (probe == null) {
+                    jobId = null
+                } else if (probe.status == "completed" && probe.result != null) {
+                    response = probe.result
+                } else if (probe.status == "failed") {
+                    jobId = null
+                }
+            }
+
+            // 2. Start or resume idempotent async job on server (fallback to sync /api/ingest on 404).
+            if (response == null && jobId == null) {
+                try {
+                    val started = api.startAsyncIngest(cfg.serverUrl, request)
+                    jobId = started.jobId
+                    currentEntry = currentEntry.copy(
+                        serverJobId = jobId,
+                        attempts = currentEntry.attempts + 1,
+                        lastError = null,
+                    )
+                    _ui.update {
+                        it.copy(
+                            pendingOutbox = outboxStore.upsert(currentEntry),
+                            activeJob = it.activeJob?.copy(
+                                serverJobId = jobId,
+                                stageLabel = started.stageLabel.ifBlank { "استخراج حقایق توسط مدل…" },
+                                progressPercent = started.progressPercent.coerceIn(12, 99),
+                                elapsedMs = started.elapsedMs.toLong(),
+                            ),
+                        )
+                    }
+                    if (started.status == "completed" && started.result != null) {
+                        response = started.result
+                    }
+                } catch (e: ZehnApiException) {
+                    if (e.statusCode == 404) {
+                        // Older backend (< 0.7.0) without /api/ingest/async — graceful fallback.
+                        _ui.update {
+                            it.copy(
+                                activeJob = it.activeJob?.copy(
+                                    stageLabel = "در حال پردازش (حالت سازگاری سرور)…",
+                                    progressPercent = 45,
+                                ),
+                            )
+                        }
+                        response = api.ingest(cfg.serverUrl, request)
+                    } else {
+                        throw e
+                    }
+                }
+            }
+
+            // 3. Poll real progress % until completed or failed, surviving transient Wi-Fi drops.
+            var transientErrors = 0
+            while (response == null && jobId != null) {
+                delay(650)
+                val pollResult = runCatching { api.getJobStatus(cfg.serverUrl, jobId) }
+                if (pollResult.isFailure) {
+                    val err = pollResult.exceptionOrNull()
+                    if (err is ZehnApiException && err.statusCode == 404) {
+                        failureMessage = "سرور ری‌استارت شد؛ مشاهده در صف آفلاین حفظ شده است."
+                        retryableNetworkDrop = true
+                        break
+                    }
+                    transientErrors++
+                    val elapsedNow = (System.nanoTime() - t0) / 1_000_000L
+                    _ui.update {
+                        it.copy(
+                            activeJob = it.activeJob?.copy(
+                                stageLabel = "اتصال موقتاً قطع شد — تلاش مجدد خودکار (${transientErrors}/8)…",
+                                elapsedMs = elapsedNow,
+                                isReconnecting = true,
+                            ),
+                        )
+                    }
+                    if (transientErrors >= 8) {
+                        failureMessage = "اتصال قطع ماند؛ مشاهده در صف آفلاین ذخیره شد تا پس از وصل شدن ادامه یابد."
+                        retryableNetworkDrop = true
+                        break
+                    }
+                    delay(1_200L * transientErrors.coerceAtMost(4))
+                    continue
+                }
+
+                transientErrors = 0
+                val status = pollResult.getOrThrow()
+                _ui.update {
+                    it.copy(
+                        activeJob = it.activeJob?.copy(
+                            stageLabel = status.stageLabel.ifBlank { "در حال پردازش…" },
+                            progressPercent = status.progressPercent.coerceIn(10, 100),
+                            elapsedMs = status.elapsedMs.toLong(),
+                            isReconnecting = false,
+                        ),
+                    )
+                }
+
+                when (status.status) {
+                    "completed" -> {
+                        response = status.result
+                        if (response == null) {
+                            failureMessage = "پاسخ خالی از سرور دریافت شد."
+                        }
+                        break
+                    }
+
+                    "failed" -> {
+                        failureMessage = status.error ?: "خطا در پردازش مشاهده در سرور"
+                        break
+                    }
+                }
+            }
+        } catch (e: ZehnApiException) {
+            failureMessage = e.message ?: "خطا در ارسال به سرور"
+            retryableNetworkDrop = e.statusCode == null || e.statusCode >= 500
+        } catch (e: Exception) {
+            failureMessage = e.message ?: "خطا در ارتباط با سرور"
+            retryableNetworkDrop = true
+        }
+
+        val rttMs = (System.nanoTime() - t0) / 1_000_000.0
+        if (response != null) {
+            val cleanedOutbox = outboxStore.remove(entry.clientRequestId)
+            val tel = response.telemetry
+            val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
+            _ui.update { state ->
+                val currentId = state.currentEntityId
+                val refreshedProfile = currentId?.let { id ->
+                    response.snapshot.profiles.firstOrNull { it.entity.id == id }
+                }
+                state.copy(
+                    isIngesting = false,
+                    activeJob = null,
+                    pendingOutbox = cleanedOutbox,
+                    voice = if (isVoice) VoiceCaptureState() else state.voice,
+                    lastIngest = response,
+                    lastIngestClientRttMs = rttMs,
+                    snapshot = response.snapshot,
+                    activeProfile = refreshedProfile ?: state.activeProfile,
+                    serverLogs = logsRes?.logs ?: state.serverLogs,
+                    connectionState = ConnectionState.CONNECTED,
+                )
+            }
+            appendClientLog(
+                DiagnosticLogEntry(
+                    id = "c-${++localLogSeq}",
+                    timestampIso = tel?.timestamp?.ifBlank { Instant.now().toString() }
+                        ?: Instant.now().toString(),
+                    source = "client+server",
+                    event = tel?.event ?: if (isVoice) "ingest_voice_commit" else "ingest_text",
+                    status = response.reality.status,
+                    model = tel?.model?.ifBlank { cfg.model } ?: cfg.model,
+                    providerUrl = tel?.providerUrl?.ifBlank { cfg.llmBaseUrl } ?: cfg.llmBaseUrl,
+                    observationId = response.reality.observation?.id,
+                    detail = entry.text.take(80),
+                    clientRttMs = rttMs,
+                    serverTotalMs = tel?.totalMs,
+                    sttMs = tel?.sttMs ?: entry.sttMs,
+                    extractionMs = tel?.extractionMs,
+                    classificationMs = tel?.classificationMs,
+                    acceptedCount = response.reality.outcomes.size,
+                    dropsCount = response.reality.normalizationDrops + response.reality.validationDrops,
+                    providerAttempts = response.reality.providerAttempts,
+                    error = response.reality.error,
+                ),
+            )
+            return true
+        }
+
+        // Preserve failed/interrupted entry inside Persistent Outbox so ZERO spoken/typed text is lost!
+        val savedFailed = currentEntry.copy(
+            lastError = failureMessage,
+            attempts = currentEntry.attempts + 1,
+        )
+        val updatedOutbox = outboxStore.upsert(savedFailed)
+        appendClientLog(
+            DiagnosticLogEntry(
+                id = "c-${++localLogSeq}",
+                timestampIso = Instant.now().toString(),
+                source = "client",
+                event = if (isVoice) "ingest_voice_commit" else "ingest_text",
+                status = "failed",
+                model = cfg.model,
+                providerUrl = cfg.serverUrl,
+                detail = entry.text.take(80),
+                clientRttMs = rttMs,
+                sttMs = entry.sttMs,
+                error = failureMessage,
+            ),
+        )
+        _ui.update { state ->
+            state.copy(
+                isIngesting = false,
+                activeJob = null,
+                pendingOutbox = updatedOutbox,
+                voice = if (isVoice) VoiceCaptureState() else state.voice,
+                connectionState = if (retryableNetworkDrop) ConnectionState.OFFLINE else state.connectionState,
+                bannerError = failureMessage ?: "ارسال ناموفق بود؛ مشاهده در صف آفلاین ذخیره شد.",
+            )
+        }
+        return false
+    }
+
+    // --- Phase B & C.5: Voice Capture, Backgroundable Progress & Clean Preview ---
+
+    fun minimizeVoiceProcessing() {
+        _ui.update { state ->
+            if (state.voice.stage == VoiceCaptureStage.TRANSCRIBING ||
+                state.voice.stage == VoiceCaptureStage.COMMITTING
+            ) {
+                state.copy(voice = state.voice.copy(isMinimized = true))
+            } else {
+                state
+            }
+        }
+    }
+
+    fun expandActiveProcessing() {
+        _ui.update { state ->
+            if (state.voice.stage != VoiceCaptureStage.IDLE) {
+                state.copy(voice = state.voice.copy(isMinimized = false))
+            } else {
+                state
+            }
+        }
+    }
 
     fun onMicPermissionDenied() {
         _ui.update {
@@ -367,6 +646,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     private fun startWavRecording() {
         recorderObserveJob?.cancel()
         speechTimerJob?.cancel()
+        transcribingProgressJob?.cancel()
         androidSpeech.stop()
 
         val result = recorder.start(viewModelScope)
@@ -391,8 +671,9 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                 bannerError = null,
                 voice = VoiceCaptureState(
                     stage = VoiceCaptureStage.RECORDING,
+                    isMinimized = false,
                     hardwareNoiseSuppressor = hwNs,
-                    commitWithClassify = it.settings.classifyEnabled,
+                    commitWithClassify = it.settings.classifyEnabled && it.settings.developerMode,
                 ),
             )
         }
@@ -412,6 +693,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     private fun startOnDeviceAndroidSpeech(fallbackReason: String?) {
         recorderObserveJob?.cancel()
         speechTimerJob?.cancel()
+        transcribingProgressJob?.cancel()
         recorder.cancel()
 
         val cfg = _ui.value.settings
@@ -422,8 +704,9 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                 bannerError = null,
                 voice = VoiceCaptureState(
                     stage = VoiceCaptureStage.LISTENING_ON_DEVICE,
+                    isMinimized = false,
                     fallbackReason = fallbackReason,
-                    commitWithClassify = cfg.classifyEnabled,
+                    commitWithClassify = cfg.classifyEnabled && cfg.developerMode,
                 ),
             )
         }
@@ -476,6 +759,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                         s.copy(
                             voice = s.voice.copy(
                                 stage = VoiceCaptureStage.PREVIEW,
+                                isMinimized = false,
                                 transcript = text,
                                 providerUsed = ClientSettings.VOICE_PROVIDER_ANDROID,
                                 modelUsed = "Android SpeechRecognizer",
@@ -505,6 +789,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                         s.copy(
                             voice = s.voice.copy(
                                 stage = VoiceCaptureStage.ERROR,
+                                isMinimized = false,
                                 errorMessage = err,
                                 canFallbackToAndroidSpeech = false,
                             ),
@@ -512,6 +797,41 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
             )
+        }
+    }
+
+    private fun startTranscribingProgressTicker(title: String, subtitle: String) {
+        transcribingProgressJob?.cancel()
+        val started = System.nanoTime()
+        _ui.update {
+            it.copy(
+                activeJob = ActiveProcessingJob(
+                    clientRequestId = "stt-${System.currentTimeMillis()}",
+                    title = title,
+                    previewText = subtitle,
+                    stageLabel = "ارسال صوت و تبدیل گفتار به متن…",
+                    progressPercent = 18,
+                    elapsedMs = 0L,
+                    isVoice = true,
+                ),
+            )
+        }
+        transcribingProgressJob = viewModelScope.launch {
+            while (true) {
+                delay(400)
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                val sec = elapsedMs / 1000.0
+                val smoothPct = (18 + (68.0 * (1.0 - 1.0 / (1.0 + sec / 4.0)))).toInt().coerceIn(18, 88)
+                _ui.update { s ->
+                    if (s.voice.stage != VoiceCaptureStage.TRANSCRIBING) s
+                    else s.copy(
+                        activeJob = s.activeJob?.copy(
+                            progressPercent = smoothPct,
+                            elapsedMs = elapsedMs,
+                        ),
+                    )
+                }
+            }
         }
     }
 
@@ -534,6 +854,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         voice = it.voice.copy(
                             stage = VoiceCaptureStage.ERROR,
+                            isMinimized = false,
                             errorMessage = "ضبط خیلی کوتاه بود. لطفاً کمی بیشتر صحبت کنید.",
                             canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
                         ),
@@ -543,82 +864,13 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _ui.update { it.copy(voice = it.voice.copy(stage = VoiceCaptureStage.TRANSCRIBING)) }
+            startTranscribingProgressTicker(
+                title = "تبدیل گفتار به متن",
+                subtitle = "پردازش صوت (${"%.1f".format(recorded.durationMs / 1000.0)} ثانیه)",
+            )
             val t0 = System.nanoTime()
 
-            if (!cfg.previewBeforeCommit) {
-                // One-shot fast mode: WAV -> STT -> Reality Engine -> Snapshot
-                try {
-                    val res = api.ingestVoice(cfg.serverUrl, recorded.wavBytes, cfg)
-                    val rttMs = (System.nanoTime() - t0) / 1_000_000.0
-                    val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
-                    val ingestEquivalent = IngestResponse(
-                        reality = res.reality,
-                        classificationSideBranch = res.classificationSideBranch,
-                        telemetry = res.telemetry,
-                        snapshot = res.snapshot,
-                    )
-                    _ui.update {
-                        it.copy(
-                            voice = VoiceCaptureState(),
-                            lastIngest = ingestEquivalent,
-                            lastIngestClientRttMs = rttMs,
-                            snapshot = res.snapshot,
-                            serverLogs = logsRes?.logs ?: it.serverLogs,
-                            connectionState = ConnectionState.CONNECTED,
-                        )
-                    }
-                    appendClientLog(
-                        DiagnosticLogEntry(
-                            id = "c-${++localLogSeq}",
-                            timestampIso = res.telemetry?.timestamp?.ifBlank { Instant.now().toString() }
-                                ?: Instant.now().toString(),
-                            source = "client+server",
-                            event = "ingest_voice",
-                            status = res.reality.status,
-                            model = cfg.model,
-                            providerUrl = res.transcription.providerUsed,
-                            observationId = res.reality.observation?.id,
-                            detail = res.transcription.transcript.take(80),
-                            clientRttMs = rttMs,
-                            serverTotalMs = res.telemetry?.totalMs,
-                            sttMs = res.transcription.sttMs,
-                            extractionMs = res.telemetry?.extractionMs,
-                            classificationMs = res.telemetry?.classificationMs,
-                            acceptedCount = res.reality.outcomes.size,
-                            dropsCount = res.reality.normalizationDrops + res.reality.validationDrops,
-                            providerAttempts = res.reality.providerAttempts,
-                            error = res.reality.error,
-                        ),
-                    )
-                } catch (e: Exception) {
-                    val rttMs = (System.nanoTime() - t0) / 1_000_000.0
-                    appendClientLog(
-                        DiagnosticLogEntry(
-                            id = "c-${++localLogSeq}",
-                            timestampIso = Instant.now().toString(),
-                            source = "client",
-                            event = "ingest_voice",
-                            status = "failed",
-                            model = cfg.model,
-                            providerUrl = cfg.voiceProvider,
-                            clientRttMs = rttMs,
-                            error = e.message ?: "Voice ingest failed",
-                        ),
-                    )
-                    _ui.update {
-                        it.copy(
-                            voice = it.voice.copy(
-                                stage = VoiceCaptureStage.ERROR,
-                                errorMessage = e.message ?: "خطا در ارسال صوت به سرور",
-                                canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
-
-            // Stage-1 Git-commit flow: Transcribe ONLY (ZERO Reality DB writes) -> Preview Sheet
+            // Always transcribe first; if previewBeforeCommit is OFF, chain straight into resilient async commit!
             try {
                 val tr = api.transcribeVoice(
                     serverUrl = cfg.serverUrl,
@@ -629,6 +881,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                     whisperModel = cfg.whisperModel,
                     apiKey = cfg.apiKey.trim().ifEmpty { null },
                 )
+                transcribingProgressJob?.cancel()
                 val rttMs = (System.nanoTime() - t0) / 1_000_000.0
                 val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
                 appendClientLog(
@@ -651,21 +904,53 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                 if (tr.transcript.isBlank()) {
                     _ui.update {
                         it.copy(
+                            activeJob = null,
                             serverLogs = logsRes?.logs ?: it.serverLogs,
                             voice = it.voice.copy(
                                 stage = VoiceCaptureStage.ERROR,
+                                isMinimized = false,
                                 errorMessage = "گفتاری در صدا تشخیص داده نشد. دوباره و واضح‌تر صحبت کنید.",
                                 canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
                             ),
                         )
                     }
+                    return@launch
+                }
+
+                if (!cfg.previewBeforeCommit) {
+                    // Direct mode: enqueue into Persistent Outbox + run async resilient ingest!
+                    val entry = PendingOutboxEntry(
+                        clientRequestId = UUID.randomUUID().toString(),
+                        text = tr.transcript.trim(),
+                        createdAtIso = Instant.now().toString(),
+                        sttMs = tr.sttMs,
+                        voiceProvider = tr.providerUsed,
+                        classify = cfg.classifyEnabled && cfg.developerMode,
+                    )
+                    val updatedOutbox = outboxStore.upsert(entry)
+                    _ui.update {
+                        it.copy(
+                            pendingOutbox = updatedOutbox,
+                            serverLogs = logsRes?.logs ?: it.serverLogs,
+                            voice = it.voice.copy(
+                                stage = VoiceCaptureStage.COMMITTING,
+                                transcript = tr.transcript,
+                                providerUsed = tr.providerUsed,
+                                modelUsed = tr.model,
+                                sttMs = tr.sttMs,
+                            ),
+                        )
+                    }
+                    executeResilientIngest(entry = entry, isVoice = true)
                 } else {
                     _ui.update {
                         it.copy(
+                            activeJob = null,
                             serverLogs = logsRes?.logs ?: it.serverLogs,
                             connectionState = ConnectionState.CONNECTED,
                             voice = it.voice.copy(
                                 stage = VoiceCaptureStage.PREVIEW,
+                                isMinimized = false,
                                 transcript = tr.transcript,
                                 providerUsed = tr.providerUsed,
                                 modelUsed = tr.model,
@@ -681,6 +966,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Exception) {
+                transcribingProgressJob?.cancel()
                 val rttMs = (System.nanoTime() - t0) / 1_000_000.0
                 appendClientLog(
                     DiagnosticLogEntry(
@@ -697,8 +983,10 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _ui.update {
                     it.copy(
+                        activeJob = null,
                         voice = it.voice.copy(
                             stage = VoiceCaptureStage.ERROR,
+                            isMinimized = false,
                             errorMessage = e.message ?: "خطا در ارتباط با سرور برای تبدیل صوت به متن",
                             canFallbackToAndroidSpeech = androidSpeech.isAvailable(),
                         ),
@@ -775,96 +1063,189 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty() || voiceState.stage == VoiceCaptureStage.COMMITTING) return
         val cfg = _ui.value.settings
 
+        val entry = PendingOutboxEntry(
+            clientRequestId = UUID.randomUUID().toString(),
+            text = text,
+            createdAtIso = Instant.now().toString(),
+            sttMs = voiceState.sttMs,
+            voiceProvider = voiceState.providerUsed.ifBlank { cfg.voiceProvider },
+            classify = voiceState.commitWithClassify && cfg.developerMode,
+        )
+        val updatedOutbox = outboxStore.upsert(entry)
+        _ui.update {
+            it.copy(
+                pendingOutbox = updatedOutbox,
+                voice = it.voice.copy(stage = VoiceCaptureStage.COMMITTING),
+            )
+        }
         viewModelScope.launch {
-            val t0 = System.nanoTime()
-            _ui.update { it.copy(voice = it.voice.copy(stage = VoiceCaptureStage.COMMITTING)) }
-            try {
-                val response = api.ingest(
-                    serverUrl = cfg.serverUrl,
-                    request = IngestRequestDto(
-                        text = text,
-                        mode = "llm",
-                        model = cfg.model,
-                        baseUrl = cfg.llmBaseUrl,
-                        apiKey = cfg.apiKey.trim().ifEmpty { null },
-                        classify = voiceState.commitWithClassify,
-                        sttMs = voiceState.sttMs,
-                        voiceProvider = voiceState.providerUsed.ifBlank { cfg.voiceProvider },
-                    ),
-                )
-                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
-                val tel = response.telemetry
-                val logsRes = runCatching { api.getLogs(cfg.serverUrl) }.getOrNull()
-                _ui.update {
-                    it.copy(
-                        voice = VoiceCaptureState(),
-                        lastIngest = response,
-                        lastIngestClientRttMs = rttMs,
-                        snapshot = response.snapshot,
-                        serverLogs = logsRes?.logs ?: it.serverLogs,
-                        connectionState = ConnectionState.CONNECTED,
-                    )
-                }
-                appendClientLog(
-                    DiagnosticLogEntry(
-                        id = "c-${++localLogSeq}",
-                        timestampIso = tel?.timestamp?.ifBlank { Instant.now().toString() }
-                            ?: Instant.now().toString(),
-                        source = "client+server",
-                        event = "ingest_voice_commit",
-                        status = response.reality.status,
-                        model = tel?.model?.ifBlank { cfg.model } ?: cfg.model,
-                        providerUrl = voiceState.providerUsed.ifBlank { cfg.voiceProvider },
-                        observationId = response.reality.observation?.id,
-                        detail = text.take(80),
-                        clientRttMs = rttMs,
-                        serverTotalMs = tel?.totalMs,
-                        sttMs = voiceState.sttMs,
-                        extractionMs = tel?.extractionMs,
-                        classificationMs = tel?.classificationMs,
-                        acceptedCount = response.reality.outcomes.size,
-                        dropsCount = response.reality.normalizationDrops + response.reality.validationDrops,
-                        providerAttempts = response.reality.providerAttempts,
-                        error = response.reality.error,
-                    ),
-                )
-            } catch (e: Exception) {
-                val rttMs = (System.nanoTime() - t0) / 1_000_000.0
-                appendClientLog(
-                    DiagnosticLogEntry(
-                        id = "c-${++localLogSeq}",
-                        timestampIso = Instant.now().toString(),
-                        source = "client",
-                        event = "ingest_voice_commit",
-                        status = "failed",
-                        model = cfg.model,
-                        providerUrl = cfg.serverUrl,
-                        detail = text.take(80),
-                        clientRttMs = rttMs,
-                        sttMs = voiceState.sttMs,
-                        error = e.message ?: "Commit failed",
-                    ),
-                )
-                // Preserve user's approved transcript into draftText so nothing spoken is lost!
-                _ui.update {
-                    it.copy(
-                        draftText = text,
-                        bannerError = "ثبت در سرور ناموفق بود (متن در کادر پایین حفظ شد): ${e.message}",
-                        voice = VoiceCaptureState(),
-                    )
-                }
-            }
+            executeResilientIngest(entry = entry, isVoice = true)
         }
     }
 
     fun cancelVoiceCapture() {
         recorderObserveJob?.cancel()
         speechTimerJob?.cancel()
+        transcribingProgressJob?.cancel()
         recorder.cancel()
         viewModelScope.launch(Dispatchers.Main) {
             androidSpeech.stop()
         }
-        _ui.update { it.copy(voice = VoiceCaptureState()) }
+        _ui.update {
+            it.copy(
+                voice = VoiceCaptureState(),
+                activeJob = if (it.activeJob?.isVoice == true) null else it.activeJob,
+            )
+        }
+    }
+
+    // --- Phase D: User-Approved Manual Entity Merge (w/ Undo) & Non-Destructive Retraction ---
+
+    fun mergeEntitiesManual(sourceIds: List<Int>, targetId: Int, targetName: String) {
+        val distinctSources = sourceIds.filter { it != targetId }.distinct()
+        if (distinctSources.isEmpty() || _ui.value.isCurating) return
+        val url = _ui.value.settings.serverUrl
+        viewModelScope.launch {
+            _ui.update { it.copy(isCurating = true, bannerError = null) }
+            val createdMergeIds = mutableListOf<Int>()
+            var latestSnapshot: SnapshotResponse? = null
+            try {
+                for (srcId in distinctSources) {
+                    val res = api.mergeEntities(
+                        serverUrl = url,
+                        sourceEntityId = srcId,
+                        targetEntityId = targetId,
+                        reason = "User-approved manual merge via Android",
+                    )
+                    createdMergeIds.add(res.merge.id)
+                    latestSnapshot = res.snapshot
+                }
+                latestSnapshot?.let { snap ->
+                    _ui.update { state ->
+                        val refreshedProfile = state.currentEntityId?.let { id ->
+                            snap.profiles.firstOrNull { it.entity.id == id }
+                        }
+                        state.copy(
+                            snapshot = snap,
+                            activeProfile = refreshedProfile ?: state.activeProfile,
+                            isCurating = false,
+                            curationNotice = CurationNotice(
+                                message = "${createdMergeIds.size} موجودیت با موفقیت در «$targetName» ادغام شد.",
+                                undoMergeIds = createdMergeIds,
+                            ),
+                        )
+                    }
+                } ?: _ui.update { it.copy(isCurating = false) }
+            } catch (e: Exception) {
+                _ui.update {
+                    it.copy(
+                        isCurating = false,
+                        bannerError = "خطا در ادغام دستی: ${e.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun undoLastMerge() {
+        val mergeIds = _ui.value.curationNotice?.undoMergeIds.orEmpty()
+        if (mergeIds.isEmpty() || _ui.value.isCurating) return
+        val url = _ui.value.settings.serverUrl
+        viewModelScope.launch {
+            _ui.update { it.copy(isCurating = true, bannerError = null) }
+            try {
+                var latestSnapshot: SnapshotResponse? = null
+                for (mid in mergeIds.asReversed()) {
+                    latestSnapshot = api.undoMerge(url, mid).snapshot
+                }
+                latestSnapshot?.let { snap ->
+                    _ui.update { state ->
+                        val refreshedProfile = state.currentEntityId?.let { id ->
+                            snap.profiles.firstOrNull { it.entity.id == id }
+                        }
+                        state.copy(
+                            snapshot = snap,
+                            activeProfile = refreshedProfile ?: state.activeProfile,
+                            isCurating = false,
+                            curationNotice = CurationNotice(message = "ادغام با موفقیت بازگردانی شد (Undo)."),
+                        )
+                    }
+                } ?: _ui.update { it.copy(isCurating = false) }
+            } catch (e: Exception) {
+                _ui.update {
+                    it.copy(
+                        isCurating = false,
+                        bannerError = "خطا در بازگردانی ادغام: ${e.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun retractAssertionManual(assertionId: Int, label: String) {
+        if (_ui.value.isCurating) return
+        val url = _ui.value.settings.serverUrl
+        viewModelScope.launch {
+            _ui.update { it.copy(isCurating = true, bannerError = null) }
+            try {
+                val res = api.retractAssertion(url, assertionId, reason = "User retracted via Android")
+                _ui.update { state ->
+                    val refreshedProfile = state.currentEntityId?.let { id ->
+                        res.snapshot.profiles.firstOrNull { it.entity.id == id }
+                    }
+                    state.copy(
+                        snapshot = res.snapshot,
+                        activeProfile = refreshedProfile ?: state.activeProfile,
+                        isCurating = false,
+                        curationNotice = CurationNotice(
+                            message = "ادعای «$label» به‌صورت غیرتخریبی پنهان شد (تاریخچهٔ خام حفظ است).",
+                            restoreRetractionId = res.retraction.id,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _ui.update {
+                    it.copy(
+                        isCurating = false,
+                        bannerError = "خطا در لغو ادعا: ${e.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun restoreLastRetraction() {
+        val retId = _ui.value.curationNotice?.restoreRetractionId ?: return
+        if (_ui.value.isCurating) return
+        val url = _ui.value.settings.serverUrl
+        viewModelScope.launch {
+            _ui.update { it.copy(isCurating = true, bannerError = null) }
+            try {
+                val res = api.restoreAssertion(url, retId)
+                _ui.update { state ->
+                    val refreshedProfile = state.currentEntityId?.let { id ->
+                        res.snapshot.profiles.firstOrNull { it.entity.id == id }
+                    }
+                    state.copy(
+                        snapshot = res.snapshot,
+                        activeProfile = refreshedProfile ?: state.activeProfile,
+                        isCurating = false,
+                        curationNotice = CurationNotice(message = "ادعا با موفقیت بازیابی شد."),
+                    )
+                }
+            } catch (e: Exception) {
+                _ui.update {
+                    it.copy(
+                        isCurating = false,
+                        bannerError = "خطا در بازیابی ادعا: ${e.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissCurationNotice() {
+        _ui.update { it.copy(curationNotice = null) }
     }
 
     fun openLogs() {
@@ -979,7 +1360,7 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
     fun openEntityByName(name: String, entityType: String? = null) {
         val profiles = _ui.value.snapshot.profiles
         val exact = profiles.firstOrNull {
-            it.entity.name == name && (entityType == null || it.entity.entityType == entityType)
+            it.entity.name == name && (entityType == null || it.entity.entityType.equals(entityType, ignoreCase = true))
         } ?: profiles.firstOrNull { it.entity.name.equals(name, ignoreCase = true) }
         if (exact != null) {
             openEntity(exact.entity.id)
@@ -988,8 +1369,14 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateBack(): Boolean {
         val state = _ui.value
-        if (state.voice.stage != VoiceCaptureStage.IDLE) {
-            cancelVoiceCapture()
+        if (state.showVoiceSheet) {
+            if (state.voice.stage == VoiceCaptureStage.TRANSCRIBING ||
+                state.voice.stage == VoiceCaptureStage.COMMITTING
+            ) {
+                minimizeVoiceProcessing()
+            } else {
+                cancelVoiceCapture()
+            }
             return true
         }
         if (state.activeTrace != null) {
@@ -1111,32 +1498,5 @@ class ZehnViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _ui.value.settings.copy(onboardingCompleted = true)
         settingsStore.save(updated)
         _ui.update { it.copy(settings = updated, showOnboarding = false) }
-    }
-
-    fun seedBilingualDemo() {
-        val url = _ui.value.settings.serverUrl
-        viewModelScope.launch {
-            _ui.update { it.copy(isRefreshing = true, bannerError = null, showSettings = false) }
-            try {
-                val snap = api.seedDemo(url, reset = true)
-                _ui.update {
-                    it.copy(
-                        snapshot = snap,
-                        isRefreshing = false,
-                        connectionState = ConnectionState.CONNECTED,
-                        lastIngest = null,
-                        entityBackStack = emptyList(),
-                        activeProfile = null,
-                    )
-                }
-            } catch (e: Exception) {
-                _ui.update {
-                    it.copy(
-                        isRefreshing = false,
-                        bannerError = "Seed demo failed: ${e.message}",
-                    )
-                }
-            }
-        }
     }
 }

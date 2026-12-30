@@ -2,7 +2,6 @@ package com.zehn.app.ui.screens
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -12,9 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -54,25 +51,27 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntSize
@@ -93,6 +92,7 @@ import com.zehn.app.ui.components.categoryIcon
 import com.zehn.app.ui.components.persianCategoryLabel
 import com.zehn.app.ui.components.semanticCategoryColor
 import com.zehn.app.ui.graph.ForceDirectedLayout
+import com.zehn.app.ui.graph.ObsidianGraphPhysics
 import com.zehn.app.ui.graph.Vec2
 import com.zehn.app.ui.theme.ZehnSpacing
 import com.zehn.app.ui.theme.ZehnTheme
@@ -169,7 +169,7 @@ fun RealityScreen(
                     onOpenFragmentationTab = onOpenFragmentationTab,
                 )
 
-                RealitySubTab.GRAPH -> ForceDirectedMindGraphView(
+                RealitySubTab.GRAPH -> ObsidianMindGraphView(
                     graph = ui.snapshot.graph,
                     selectedCategory = ui.selectedCategory,
                     onCategorySelected = onCategorySelected,
@@ -264,7 +264,7 @@ private fun EntityDirectoryView(
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                text = "${ui.snapshot.fragmentation.size.toPersianDigits()} خوشهٔ تکه‌تکه‌شدن شناسایی شد (تشخیصی · لمس برای بررسی)",
+                                text = "${ui.snapshot.fragmentation.size.toPersianDigits()} خوشهٔ مشابه شناسایی شد (لمس برای بررسی و ادغام دستی)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = semantic.warningAccent,
                                 modifier = Modifier.weight(1f),
@@ -409,7 +409,7 @@ private fun EntityDirectoryRow(
 }
 
 @Composable
-private fun ForceDirectedMindGraphView(
+private fun ObsidianMindGraphView(
     graph: GraphProjectionDto,
     selectedCategory: EntityCategory?,
     onCategorySelected: (EntityCategory?) -> Unit,
@@ -443,6 +443,7 @@ private fun ForceDirectedMindGraphView(
     }
 
     var hideOrphans by remember { mutableStateOf(false) }
+    var livePhysicsEnabled by remember { mutableStateOf(true) }
 
     val visibleNodes = remember(graph.nodes, selectedCategory, hideOrphans) {
         graph.nodes.filter { node ->
@@ -458,57 +459,94 @@ private fun ForceDirectedMindGraphView(
     }
     val nodeById = remember(visibleNodes) { visibleNodes.associateBy { it.id } }
 
-    // Pure-JVM Force-Directed layout in 1000x1000 world coordinates
+    // Compact 640x640 world layout + real-time Obsidian damped spring physics engine
     val baseLayout = remember(visibleNodes, visibleEdges) {
-        ForceDirectedLayout.compute(visibleNodes, visibleEdges, 1000f, 1000f, iterations = 115)
+        ForceDirectedLayout.compute(visibleNodes, visibleEdges, 640f, 640f, iterations = 115)
     }
-
-    // User-dragged node positions in world space
-    val userPositions = remember { mutableStateMapOf<Int, Vec2>() }
-    LaunchedEffect(baseLayout) {
-        // Keep layout fresh when graph membership changes
-        userPositions.clear()
+    val physics = remember(visibleNodes, visibleEdges, baseLayout) {
+        ObsidianGraphPhysics(
+            nodes = visibleNodes,
+            edges = visibleEdges,
+            initialPositions = baseLayout,
+            centerX = 320f,
+            centerY = 320f,
+        )
     }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var selectedNodeId by remember { mutableStateOf<Int?>(null) }
+    var draggedNodeId by remember { mutableStateOf<Int?>(null) }
+    var draggedWorldPos by remember { mutableStateOf<Vec2?>(null) }
+    var physicsFrameTick by remember { mutableLongStateOf(0L) }
 
-    // Compute auto-fit camera scale/pan whenever canvas size or graph layout changes
-    fun computeFitCamera(): Pair<Float, Offset> {
-        if (canvasSize.width == 0 || canvasSize.height == 0 || baseLayout.isEmpty()) {
+    // Live 60fps Obsidian floating & neighbor-pulling spring loop
+    LaunchedEffect(physics, livePhysicsEnabled) {
+        if (!livePhysicsEnabled) return@LaunchedEffect
+        var lastNanos = 0L
+        var elapsedSec = 0f
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val dt = if (lastNanos == 0L) 0.016f else (frameNanos - lastNanos) / 1_000_000_000f
+                lastNanos = frameNanos
+                elapsedSec += dt.coerceIn(0.004f, 0.033f)
+                physics.step(
+                    dtSec = dt,
+                    elapsedSec = elapsedSec,
+                    draggedNodeId = draggedNodeId,
+                    draggedWorldPos = draggedWorldPos,
+                    focusedNodeId = selectedNodeId,
+                    ambientFloatEnabled = true,
+                )
+                physicsFrameTick = frameNanos
+            }
+        }
+    }
+
+    // Safe-area auto-fit camera: accounts for top controls, bottom hint pill, and below-node labels
+    fun computeSafeFitCamera(): Pair<Float, Offset> {
+        val currentPositions = physics.snapshotPositions()
+        if (canvasSize.width == 0 || canvasSize.height == 0 || currentPositions.isEmpty()) {
             return 1f to Offset.Zero
         }
         var minX = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
-        baseLayout.values.forEach { v ->
-            if (v.x < minX) minX = v.x
-            if (v.x > maxX) maxX = v.x
-            if (v.y < minY) minY = v.y
-            if (v.y > maxY) maxY = v.y
+        currentPositions.forEach { (id, v) ->
+            val r = nodeById[id]?.let { ForceDirectedLayout.nodeRadius(it) } ?: 24f
+            if (v.x - r - 44f < minX) minX = v.x - r - 44f
+            if (v.x + r + 44f > maxX) maxX = v.x + r + 44f
+            if (v.y - r - 22f < minY) minY = v.y - r - 22f
+            if (v.y + r + 62f > maxY) maxY = v.y + r + 62f
         }
-        val spanX = (maxX - minX + 180f).coerceAtLeast(240f)
-        val spanY = (maxY - minY + 180f).coerceAtLeast(240f)
-        val fitScale = min(canvasSize.width / spanX, canvasSize.height / spanY).coerceIn(0.45f, 1.85f)
+        val topInset = 78f
+        val bottomInset = 112f
+        val sideInset = 44f
+        val usableW = (canvasSize.width - sideInset * 2f).coerceAtLeast(160f)
+        val usableH = (canvasSize.height - topInset - bottomInset).coerceAtLeast(180f)
+        val spanX = (maxX - minX).coerceAtLeast(220f)
+        val spanY = (maxY - minY).coerceAtLeast(220f)
+
+        val fitScale = min(usableW / spanX, usableH / spanY).coerceIn(0.60f, 1.55f)
         val worldCenterX = (minX + maxX) / 2f
         val worldCenterY = (minY + maxY) / 2f
+        val screenCenterX = canvasSize.width / 2f
+        val screenCenterY = topInset + usableH / 2f
         val fitPan = Offset(
-            x = canvasSize.width / 2f - worldCenterX * fitScale,
-            y = canvasSize.height / 2f - worldCenterY * fitScale,
+            x = screenCenterX - worldCenterX * fitScale,
+            y = screenCenterY - worldCenterY * fitScale,
         )
         return fitScale to fitPan
     }
 
     LaunchedEffect(canvasSize, baseLayout) {
-        val (fitS, fitP) = computeFitCamera()
+        val (fitS, fitP) = computeSafeFitCamera()
         scale = fitS
         pan = fitP
     }
 
-    // Build 1-hop adjacency set for focus dimming
     val focusedNeighbors = remember(selectedNodeId, visibleEdges) {
         val sel = selectedNodeId ?: return@remember emptySet<Int>()
         buildSet {
@@ -520,7 +558,7 @@ private fun ForceDirectedMindGraphView(
         }
     }
 
-    // Palette tokens resolved once from MaterialTheme / ZehnTheme (ZERO hardcoded hex!)
+    // Material 3 / ZehnTheme tokens ONLY (ZERO hardcoded hex!)
     val canvasBg = colors.surfaceContainerLowest
     val nodeFill = colors.surfaceContainer
     val edgeMuted = colors.outline
@@ -539,7 +577,6 @@ private fun ForceDirectedMindGraphView(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Filter strip above graph canvas
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -585,7 +622,7 @@ private fun ForceDirectedMindGraphView(
                     isAntiAlias = true
                     textAlign = android.graphics.Paint.Align.CENTER
                     color = textPrimaryArgb
-                    textSize = 28f
+                    textSize = 27f
                     isFakeBoldText = true
                 }
             }
@@ -594,7 +631,7 @@ private fun ForceDirectedMindGraphView(
                     isAntiAlias = true
                     textAlign = android.graphics.Paint.Align.CENTER
                     color = textSubArgb
-                    textSize = 21f
+                    textSize = 20f
                 }
             }
             val edgeTextPaint = remember(edgeLabelArgb) {
@@ -602,84 +639,135 @@ private fun ForceDirectedMindGraphView(
                     isAntiAlias = true
                     textAlign = android.graphics.Paint.Align.CENTER
                     color = edgeLabelArgb
-                    textSize = 22f
+                    textSize = 21f
                 }
             }
 
             fun worldToScreen(v: Vec2): Offset = Offset(v.x * scale + pan.x, v.y * scale + pan.y)
-            fun nodeWorldPos(id: Int): Vec2? = userPositions[id] ?: baseLayout[id]
+            fun screenToWorld(o: Offset): Vec2 = Vec2((o.x - pan.x) / scale, (o.y - pan.y) / scale)
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(visibleNodes, visibleEdges, baseLayout) {
+                    .pointerInput(visibleNodes, visibleEdges, physics) {
                         awaitEachGesture {
                             val firstDown = awaitFirstDown(requireUnconsumed = false)
                             val downPos = firstDown.position
                             var totalDrag = 0f
-                            var draggedNodeId: Int? = null
+                            var activeDragNodeId: Int? = null
 
-                            // Hit-test if finger landed on a node for direct drag
                             for (node in visibleNodes) {
-                                val w = nodeWorldPos(node.id) ?: continue
+                                val w = physics.positionOf(node.id) ?: continue
                                 val sp = worldToScreen(w)
-                                val r = (ForceDirectedLayout.nodeRadius(node) * scale).coerceAtLeast(32f)
-                                if (hypot(downPos.x - sp.x, downPos.y - sp.y) <= r + 10f) {
-                                    draggedNodeId = node.id
+                                val r = (ForceDirectedLayout.nodeRadius(node) * scale).coerceAtLeast(34f)
+                                if (hypot(downPos.x - sp.x, downPos.y - sp.y) <= r + 12f) {
+                                    activeDragNodeId = node.id
                                     break
                                 }
                             }
 
-                            var prevSinglePos = downPos
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val activePointers = event.changes.filter { it.pressed }
-                                if (activePointers.isEmpty()) break
+                            // Track every pointer by PointerId and reset cleanly whenever pointer
+                            // count changes (1 <-> 2) so pinch/zoom/pan NEVER jumps!
+                            val prevPositions = mutableMapOf<PointerId, Offset>(firstDown.id to downPos)
+                            var prevCount = 1
 
-                                if (activePointers.size >= 2) {
-                                    // Two-finger pinch-zoom + pan around centroid
-                                    draggedNodeId = null
-                                    val zoomChange = event.calculateZoom()
-                                    val panChange = event.calculatePan()
-                                    val centroid = event.calculateCentroid(useCurrent = true)
-                                    val oldScale = scale
-                                    val newScale = (oldScale * zoomChange).coerceIn(0.35f, 3.2f)
-                                    val ratio = newScale / oldScale
-                                    pan = Offset(
-                                        x = centroid.x - (centroid.x - pan.x) * ratio + panChange.x,
-                                        y = centroid.y - (centroid.y - pan.y) * ratio + panChange.y,
-                                    )
-                                    scale = newScale
-                                    totalDrag += 25f
-                                    event.changes.forEach { it.consume() }
-                                } else {
-                                    val cur = activePointers.first().position
-                                    val delta = cur - prevSinglePos
-                                    prevSinglePos = cur
-                                    totalDrag += hypot(delta.x, delta.y)
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val active = event.changes.filter { it.pressed }
+                                    if (active.isEmpty()) break
 
-                                    if (totalDrag > viewConfiguration.touchSlop) {
-                                        val dId = draggedNodeId
-                                        if (dId != null) {
-                                            val oldW = nodeWorldPos(dId)
-                                            if (oldW != null) {
-                                                userPositions[dId] = Vec2(
-                                                    oldW.x + delta.x / scale,
-                                                    oldW.y + delta.y / scale,
-                                                )
-                                            }
-                                        } else {
-                                            pan += delta
+                                    // Pointer count transitioned (e.g. 2nd finger down or lifted):
+                                    // re-anchor tracking map without applying a bogus jump delta!
+                                    if (active.size != prevCount) {
+                                        if (active.size >= 2) {
+                                            activeDragNodeId = null
+                                            draggedNodeId = null
+                                            draggedWorldPos = null
+                                            totalDrag += 30f
                                         }
-                                        activePointers.first().consume()
+                                        prevPositions.clear()
+                                        active.forEach { prevPositions[it.id] = it.position }
+                                        prevCount = active.size
+                                        active.forEach { it.consume() }
+                                        continue
+                                    }
+
+                                    if (active.size >= 2) {
+                                        val pA = active[0]
+                                        val pB = active[1]
+                                        val oldA = prevPositions[pA.id]
+                                        val oldB = prevPositions[pB.id]
+                                        if (oldA != null && oldB != null) {
+                                            val oldCx = (oldA.x + oldB.x) * 0.5f
+                                            val oldCy = (oldA.y + oldB.y) * 0.5f
+                                            val newCx = (pA.position.x + pB.position.x) * 0.5f
+                                            val newCy = (pA.position.y + pB.position.y) * 0.5f
+
+                                            val oldDist = hypot(oldA.x - oldB.x, oldA.y - oldB.y)
+                                            val newDist = hypot(pA.position.x - pB.position.x, pA.position.y - pB.position.y)
+
+                                            val zoomFactor = if (oldDist > 24f && newDist > 24f) {
+                                                (newDist / oldDist).coerceIn(0.84f, 1.20f)
+                                            } else {
+                                                1f
+                                            }
+                                            val oldScale = scale
+                                            val newScale = (oldScale * zoomFactor).coerceIn(0.45f, 3.2f)
+                                            val ratio = newScale / oldScale
+
+                                            // Exact focal-point affine transform: world point under
+                                            // midpoint of both fingers stays glued to the fingers!
+                                            pan = Offset(
+                                                x = newCx - (oldCx - pan.x) * ratio,
+                                                y = newCy - (oldCy - pan.y) * ratio,
+                                            )
+                                            scale = newScale
+                                            totalDrag += hypot(newCx - oldCx, newCy - oldCy) + 8f
+                                        }
+                                        prevPositions.clear()
+                                        active.forEach { prevPositions[it.id] = it.position }
+                                        active.forEach { it.consume() }
+                                    } else {
+                                        val pointer = active.first()
+                                        val prev = prevPositions[pointer.id]
+                                        prevPositions[pointer.id] = pointer.position
+                                        if (prev != null) {
+                                            val delta = pointer.position - prev
+                                            totalDrag += hypot(delta.x, delta.y)
+                                            if (totalDrag > viewConfiguration.touchSlop) {
+                                                val dId = activeDragNodeId
+                                                if (dId != null) {
+                                                    val targetW = screenToWorld(pointer.position)
+                                                    draggedNodeId = dId
+                                                    draggedWorldPos = targetW
+                                                    if (!livePhysicsEnabled) {
+                                                        physics.step(
+                                                            dtSec = 0.016f,
+                                                            elapsedSec = 0f,
+                                                            draggedNodeId = dId,
+                                                            draggedWorldPos = targetW,
+                                                            ambientFloatEnabled = false,
+                                                        )
+                                                        physicsFrameTick++
+                                                    }
+                                                } else {
+                                                    pan += delta
+                                                }
+                                                pointer.consume()
+                                            }
+                                        }
                                     }
                                 }
+                            } finally {
+                                draggedNodeId = null
+                                draggedWorldPos = null
                             }
 
                             // Short tap -> Focus node / open Profile / inspect edge Provenance
                             if (totalDrag <= viewConfiguration.touchSlop) {
                                 val hitNode = visibleNodes.firstOrNull { node ->
-                                    val w = nodeWorldPos(node.id) ?: return@firstOrNull false
+                                    val w = physics.positionOf(node.id) ?: return@firstOrNull false
                                     val sp = worldToScreen(w)
                                     val r = (ForceDirectedLayout.nodeRadius(node) * scale).coerceAtLeast(36f)
                                     hypot(downPos.x - sp.x, downPos.y - sp.y) <= r + 10f
@@ -693,9 +781,9 @@ private fun ForceDirectedMindGraphView(
                                     }
                                 } else {
                                     val hitEdge = visibleEdges.firstOrNull { edge ->
-                                        val a = nodeWorldPos(edge.sourceId)?.let { worldToScreen(it) }
+                                        val a = physics.positionOf(edge.sourceId)?.let { worldToScreen(it) }
                                             ?: return@firstOrNull false
-                                        val b = nodeWorldPos(edge.targetId)?.let { worldToScreen(it) }
+                                        val b = physics.positionOf(edge.targetId)?.let { worldToScreen(it) }
                                             ?: return@firstOrNull false
                                         distanceToSegment(downPos, a, b) <= 30f
                                     }
@@ -710,12 +798,15 @@ private fun ForceDirectedMindGraphView(
                         }
                     },
             ) {
+                // Subscribe Canvas draw pass cleanly to live physics frames
+                @Suppress("UNUSED_VARIABLE")
+                val frame = physicsFrameTick
                 val hasFocus = selectedNodeId != null
 
-                // 1. Draw Edges (with focus dimming + zoom-adaptive LOD predicate pills)
+                // 1. Draw Obsidian-style subtle edges with crisp focus glow & directional arrows
                 visibleEdges.forEach { edge ->
-                    val srcW = nodeWorldPos(edge.sourceId) ?: return@forEach
-                    val tgtW = nodeWorldPos(edge.targetId) ?: return@forEach
+                    val srcW = physics.positionOf(edge.sourceId) ?: return@forEach
+                    val tgtW = physics.positionOf(edge.targetId) ?: return@forEach
                     val srcNode = nodeById[edge.sourceId] ?: return@forEach
                     val tgtNode = nodeById[edge.targetId] ?: return@forEach
 
@@ -727,30 +818,33 @@ private fun ForceDirectedMindGraphView(
                     val ux = dx / len
                     val uy = dy / len
 
-                    val rStart = (ForceDirectedLayout.nodeRadius(srcNode) * scale).coerceIn(14f, 56f)
-                    val rEnd = (ForceDirectedLayout.nodeRadius(tgtNode) * scale).coerceIn(14f, 56f)
+                    val rStart = (ForceDirectedLayout.nodeRadius(srcNode) * scale).coerceIn(13f, 52f)
+                    val rEnd = (ForceDirectedLayout.nodeRadius(tgtNode) * scale).coerceIn(13f, 52f)
                     val p1 = Offset(start.x + ux * rStart, start.y + uy * rStart)
                     val p2 = Offset(end.x - ux * (rEnd + 5f), end.y - uy * (rEnd + 5f))
 
                     val isEdgeFocused = hasFocus &&
                         (edge.sourceId == selectedNodeId || edge.targetId == selectedNodeId)
                     val edgeAlpha = when {
-                        isEdgeFocused -> 0.95f
-                        hasFocus -> 0.12f
-                        else -> 0.42f
+                        isEdgeFocused -> 0.94f
+                        hasFocus -> 0.10f
+                        else -> 0.36f
                     }
-                    val lineColor = if (isEdgeFocused) edgeFocused.copy(alpha = edgeAlpha) else edgeMuted.copy(alpha = edgeAlpha)
+                    val lineColor = if (isEdgeFocused) {
+                        edgeFocused.copy(alpha = edgeAlpha)
+                    } else {
+                        edgeMuted.copy(alpha = edgeAlpha)
+                    }
 
                     drawLine(
                         color = lineColor,
                         start = p1,
                         end = p2,
-                        strokeWidth = if (isEdgeFocused) (3.4f * scale).coerceIn(2.2f, 5.5f) else (2f * scale).coerceIn(1.2f, 3.4f),
+                        strokeWidth = if (isEdgeFocused) (3.2f * scale).coerceIn(2.0f, 5.0f) else (1.8f * scale).coerceIn(1.1f, 3.0f),
                     )
 
-                    // Crisp directional arrowhead
                     val angle = atan2(dy, dx)
-                    val arrowLen = (12f * scale).coerceIn(8f, 18f)
+                    val arrowLen = (11f * scale).coerceIn(7f, 16f)
                     val arrowPath = Path().apply {
                         moveTo(p2.x, p2.y)
                         lineTo(
@@ -765,8 +859,7 @@ private fun ForceDirectedMindGraphView(
                     }
                     drawPath(arrowPath, color = lineColor)
 
-                    // Zoom-adaptive LOD edge labels: always show for focused edges, or when zoomed in
-                    val showEdgeLabel = isEdgeFocused || (!hasFocus && scale >= 1.12f)
+                    val showEdgeLabel = isEdgeFocused || (!hasFocus && scale >= 1.15f)
                     if (showEdgeLabel) {
                         val midX = (p1.x + p2.x) / 2f
                         val midY = (p1.y + p2.y) / 2f
@@ -775,81 +868,77 @@ private fun ForceDirectedMindGraphView(
                         val textW = edgeTextPaint.measureText(label)
                         val padX = 10f
                         drawRoundRect(
-                            color = edgePillBg.copy(alpha = 0.90f),
-                            topLeft = Offset(midX - textW / 2f - padX, midY - 22f),
-                            size = androidx.compose.ui.geometry.Size(textW + padX * 2f, 30f),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f),
+                            color = edgePillBg.copy(alpha = 0.92f),
+                            topLeft = Offset(midX - textW / 2f - padX, midY - 21f),
+                            size = Size(textW + padX * 2f, 29f),
+                            cornerRadius = CornerRadius(14f, 14f),
                         )
                         drawContext.canvas.nativeCanvas.drawText(label, midX, midY - 1f, edgeTextPaint)
                     }
                 }
 
-                // 2. Draw Nodes (hub-weighted radius, subtle ambient glow, focus dimming)
+                // 2. Draw Obsidian-style softly glowing nodes + clear typography
                 visibleNodes.forEach { node ->
-                    val w = nodeWorldPos(node.id) ?: return@forEach
+                    val w = physics.positionOf(node.id) ?: return@forEach
                     val pos = worldToScreen(w)
                     val category = EntityCategory.fromEntityType(node.entityType)
                     val accent = categoryColorMap[category] ?: colors.primary
                     val isSelected = selectedNodeId == node.id
+                    val isDragged = draggedNodeId == node.id
                     val isNeighbor = !hasFocus || node.id in focusedNeighbors
-                    val nodeAlpha = if (isNeighbor) 1.0f else 0.16f
-                    val radius = (ForceDirectedLayout.nodeRadius(node) * scale).coerceIn(14f, 56f)
+                    val nodeAlpha = if (isNeighbor) 1.0f else 0.14f
+                    val radius = (ForceDirectedLayout.nodeRadius(node) * scale).coerceIn(13f, 52f)
 
-                    if (isSelected) {
+                    if (isSelected || isDragged) {
                         drawCircle(
                             color = accent.copy(alpha = 0.28f),
-                            radius = radius + 14f,
+                            radius = radius + 15f,
                             center = pos,
                         )
-                    } else if (isNeighbor && (node.inDegree + node.outDegree) >= 3) {
-                        // Subtle hub halo for central nodes in the mind graph
+                    } else if (isNeighbor) {
+                        val totalDeg = node.inDegree + node.outDegree
+                        val glowAlpha = if (totalDeg >= 2) 0.14f else 0.08f
                         drawCircle(
-                            color = accent.copy(alpha = 0.12f),
-                            radius = radius + 7f,
+                            color = accent.copy(alpha = glowAlpha),
+                            radius = radius + (if (totalDeg >= 2) 8f else 4f),
                             center = pos,
                         )
                     }
 
+                    // Soft tinted core + crisp Obsidian ring
                     drawCircle(
                         color = nodeFill.copy(alpha = nodeAlpha),
                         radius = radius,
                         center = pos,
                     )
                     drawCircle(
+                        color = accent.copy(alpha = if (isSelected) 0.32f else 0.16f * nodeAlpha),
+                        radius = radius * 0.72f,
+                        center = pos,
+                    )
+                    drawCircle(
                         color = accent.copy(alpha = nodeAlpha),
                         radius = radius,
                         center = pos,
-                        style = Stroke(width = if (isSelected) 4.5f else 2.6f),
+                        style = Stroke(width = if (isSelected || isDragged) 4.2f else 2.4f),
                     )
 
-                    // Node degree dot badge for hubs when zoomed comfortably
-                    val totalDeg = node.inDegree + node.outDegree
-                    if (totalDeg > 0 && radius >= 18f) {
-                        val badgeCenter = Offset(pos.x + radius * 0.72f, pos.y - radius * 0.72f)
-                        drawCircle(
-                            color = accent.copy(alpha = nodeAlpha),
-                            radius = (9f * scale).coerceIn(6f, 11f),
-                            center = badgeCenter,
-                        )
-                    }
-
-                    // Draw node name cleanly BELOW the node so labels stay legible & unobstructed
                     val showLabel = isNeighbor || scale >= 1.05f
                     if (showLabel) {
                         labelPaint.alpha = (255 * nodeAlpha).toInt()
-                        labelPaint.textSize = (26f * scale.coerceIn(0.8f, 1.15f))
+                        labelPaint.textSize = (25f * scale.coerceIn(0.82f, 1.15f))
                         drawContext.canvas.nativeCanvas.drawText(
                             node.name.take(18),
                             pos.x,
                             pos.y + radius + 28f,
                             labelPaint,
                         )
-                        if (isSelected || scale >= 1.15f) {
-                            subPaint.alpha = (220 * nodeAlpha).toInt()
+                        if (isSelected || scale >= 1.25f) {
+                            subPaint.alpha = (210 * nodeAlpha).toInt()
                             drawContext.canvas.nativeCanvas.drawText(
                                 "${node.entityType} · #${node.id}",
                                 pos.x,
-                                pos.y + radius + 52f,
+                                pos.y + radius + 51f,
                                 subPaint,
                             )
                         }
@@ -857,43 +946,62 @@ private fun ForceDirectedMindGraphView(
                 }
             }
 
-            // Floating top-end camera controls (Fit & Reset Layout)
+            // Floating top-end camera & live-physics controls
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(ZehnSpacing.md),
                 horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
             ) {
-                if (userPositions.isNotEmpty()) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.surfaceContainerHigh.copy(alpha = 0.92f),
+                Surface(
+                    shape = CircleShape,
+                    color = if (livePhysicsEnabled) {
+                        colors.primaryContainer.copy(alpha = 0.92f)
+                    } else {
+                        colors.surfaceContainerHigh.copy(alpha = 0.90f)
+                    },
+                ) {
+                    IconButton(
+                        onClick = { livePhysicsEnabled = !livePhysicsEnabled },
+                        modifier = Modifier.size(ZehnSpacing.minTouchTarget),
                     ) {
-                        IconButton(
-                            onClick = {
-                                userPositions.clear()
-                                val (fitS, fitP) = computeFitCamera()
-                                scale = fitS
-                                pan = fitP
-                            },
-                            modifier = Modifier.size(ZehnSpacing.minTouchTarget),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = "چیدمان مجدد گراف",
-                                tint = colors.onSurface,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = "فیزیک معلق زنده",
+                            tint = if (livePhysicsEnabled) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
                 Surface(
                     shape = CircleShape,
-                    color = colors.surfaceContainerHigh.copy(alpha = 0.92f),
+                    color = colors.surfaceContainerHigh.copy(alpha = 0.90f),
                 ) {
                     IconButton(
                         onClick = {
-                            val (fitS, fitP) = computeFitCamera()
+                            physics.resetTo(baseLayout)
+                            physicsFrameTick++
+                            val (fitS, fitP) = computeSafeFitCamera()
+                            scale = fitS
+                            pan = fitP
+                        },
+                        modifier = Modifier.size(ZehnSpacing.minTouchTarget),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "چیدمان مجدد گراف",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceContainerHigh.copy(alpha = 0.90f),
+                ) {
+                    IconButton(
+                        onClick = {
+                            val (fitS, fitP) = computeSafeFitCamera()
                             scale = fitS
                             pan = fitP
                         },
@@ -993,7 +1101,7 @@ private fun ForceDirectedMindGraphView(
                     color = colors.surfaceContainer.copy(alpha = 0.85f),
                 ) {
                     Text(
-                        text = "کشیدن گره · زوم دو انگشتی · لمس گره برای تمرکز · لمس یال برای منبع",
+                        text = "کشیدن گره (فنری) · زوم دو انگشتی · لمس گره برای تمرکز",
                         style = MaterialTheme.typography.labelSmall,
                         color = semantic.mutedText,
                         modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs + 2.dp),

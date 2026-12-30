@@ -1,12 +1,16 @@
 package com.zehn.app
 
+import com.zehn.app.data.AsyncJobStatusDto
 import com.zehn.app.data.EntityCategory
 import com.zehn.app.data.GraphEdgeDto
 import com.zehn.app.data.GraphNodeDto
 import com.zehn.app.data.HealthResponse
 import com.zehn.app.data.IngestRequestDto
 import com.zehn.app.data.IngestResponse
+import com.zehn.app.data.MergeResponse
+import com.zehn.app.data.PendingOutboxEntry
 import com.zehn.app.data.PreviewClassifyResponse
+import com.zehn.app.data.RetractResponse
 import com.zehn.app.data.ServerLogsResponse
 import com.zehn.app.data.SnapshotResponse
 import com.zehn.app.data.TraceResponse
@@ -19,6 +23,8 @@ import com.zehn.app.data.normalizeServerUrl
 import com.zehn.app.ui.components.formatCompactTimestamp
 import com.zehn.app.ui.components.formatElapsedTimer
 import com.zehn.app.ui.graph.ForceDirectedLayout
+import com.zehn.app.ui.graph.ObsidianGraphPhysics
+import com.zehn.app.ui.graph.Vec2
 import com.zehn.app.ui.theme.toPersianDigits
 import com.zehn.app.voice.computeNormalizedRms
 import com.zehn.app.voice.encodePcm16AsWav
@@ -415,5 +421,101 @@ class ModelsAndCategoryTest {
         val ts = formatCompactTimestamp("2026-12-30T00:11:00+00:00")
         assertTrue(ts.startsWith("\u2066"))
         assertTrue(ts.endsWith("\u2069"))
+    }
+
+    @Test
+    fun obsidianPhysicsDragsConnectedNeighborsAndRemainsBounded() {
+        val nodes = listOf(
+            GraphNodeDto(1, "مهرسان", "Person", inDegree = 0, outDegree = 1),
+            GraphNodeDto(2, "متین", "Person", inDegree = 1, outDegree = 0),
+            GraphNodeDto(3, "کافه", "Location", inDegree = 0, outDegree = 0),
+        )
+        val edges = listOf(GraphEdgeDto(1, 1, 2, "friends_with", 1, 1))
+        val initial = ForceDirectedLayout.compute(nodes, edges, 640f, 640f)
+        val physics = ObsidianGraphPhysics(nodes, edges, initial)
+
+        val before2 = physics.positionOf(2)!!
+        repeat(25) { step ->
+            physics.step(
+                dtSec = 0.016f,
+                elapsedSec = step * 0.016f,
+                draggedNodeId = 1,
+                draggedWorldPos = Vec2(560f, 320f),
+            )
+        }
+        val after1 = physics.positionOf(1)!!
+        val after2 = physics.positionOf(2)!!
+        assertEquals(560f, after1.x, 0.01f)
+        // Connected neighbor #2 must move toward the dragged hub #1 along the Hooke spring!
+        assertTrue("Expected neighbor #2 to follow dragged hub #1", after2.x > before2.x + 8f)
+        assertFalse(after2.x.isNaN() || after2.y.isNaN())
+    }
+
+    @Test
+    fun deserializesAsyncJobsCurationResponsesAndOutboxRoundTrip() {
+        val job = json.decodeFromString<AsyncJobStatusDto>(
+            """
+            {
+              "job_id": "abc12345",
+              "client_request_id": "uuid-1",
+              "status": "running",
+              "stage_code": "extracting",
+              "stage_label": "استخراج حقایق توسط مدل",
+              "progress_percent": 54,
+              "elapsed_ms": 4200.5,
+              "result": null,
+              "error": null
+            }
+            """.trimIndent(),
+        )
+        assertEquals("abc12345", job.jobId)
+        assertEquals(54, job.progressPercent)
+
+        val mergeRes = json.decodeFromString<MergeResponse>(
+            """
+            {
+              "merge": {
+                "id": 3,
+                "source_entity_id": 10,
+                "source_name": "mehrsan",
+                "source_type": "Person",
+                "target_entity_id": 1,
+                "target_name": "Mehrsan",
+                "moved_relationship_ids": [4, 5],
+                "reason": "manual",
+                "merged_at": "2026-12-30T10:00:00+00:00",
+                "undone_at": null
+              },
+              "snapshot": {}
+            }
+            """.trimIndent(),
+        )
+        assertEquals(3, mergeRes.merge.id)
+        assertEquals(2, mergeRes.merge.movedRelationshipIds.size)
+
+        val retractRes = json.decodeFromString<RetractResponse>(
+            """
+            {
+              "retraction": {
+                "id": 9,
+                "assertion_id": 42,
+                "reason": "wrong",
+                "retracted_at": "2026-12-30T10:00:00+00:00",
+                "restored_at": null
+              },
+              "snapshot": {}
+            }
+            """.trimIndent(),
+        )
+        assertEquals(42, retractRes.retraction.assertionId)
+
+        val outbox = PendingOutboxEntry(
+            clientRequestId = "req-99",
+            text = "متن طولانی ذخیره شده در صف آفلاین",
+            createdAtIso = "2026-12-30T10:00:00+00:00",
+            serverJobId = "job-77",
+        )
+        val decoded = json.decodeFromString<PendingOutboxEntry>(json.encodeToString(outbox))
+        assertEquals(outbox, decoded)
     }
 }

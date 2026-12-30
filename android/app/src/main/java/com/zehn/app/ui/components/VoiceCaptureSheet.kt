@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
@@ -43,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -68,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.zehn.app.data.ClassificationAcceptedDto
 import com.zehn.app.data.ClassificationSideBranchDto
 import com.zehn.app.data.ClientSettings
+import com.zehn.app.ui.ActiveProcessingJob
 import com.zehn.app.ui.VoiceCaptureStage
 import com.zehn.app.ui.VoiceCaptureState
 import com.zehn.app.ui.theme.ZehnSpacing
@@ -78,9 +82,12 @@ import com.zehn.app.ui.theme.toPersianDigits
 @Composable
 fun VoiceCaptureSheet(
     voice: VoiceCaptureState,
+    activeJob: ActiveProcessingJob?,
     configuredProvider: String,
     noiseReductionEnabled: Boolean,
+    developerMode: Boolean,
     onStopRecording: () -> Unit,
+    onMinimize: () -> Unit,
     onCancel: () -> Unit,
     onTranscriptChanged: (String) -> Unit,
     onToggleCommitClassify: (Boolean) -> Unit,
@@ -92,7 +99,10 @@ fun VoiceCaptureSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = {
-            if (voice.stage != VoiceCaptureStage.COMMITTING && voice.stage != VoiceCaptureStage.TRANSCRIBING) {
+            if (voice.stage == VoiceCaptureStage.COMMITTING || voice.stage == VoiceCaptureStage.TRANSCRIBING) {
+                // Gracefully minimize into the live top progress pill instead of trapping an invisible scrim!
+                onMinimize()
+            } else {
                 onCancel()
             }
         },
@@ -102,9 +112,12 @@ fun VoiceCaptureSheet(
     ) {
         VoiceCaptureSheetBody(
             voice = voice,
+            activeJob = activeJob,
             configuredProvider = configuredProvider,
             noiseReductionEnabled = noiseReductionEnabled,
+            developerMode = developerMode,
             onStopRecording = onStopRecording,
+            onMinimize = onMinimize,
             onCancel = onCancel,
             onTranscriptChanged = onTranscriptChanged,
             onToggleCommitClassify = onToggleCommitClassify,
@@ -119,9 +132,12 @@ fun VoiceCaptureSheet(
 @Composable
 internal fun VoiceCaptureSheetBody(
     voice: VoiceCaptureState,
+    activeJob: ActiveProcessingJob?,
     configuredProvider: String,
     noiseReductionEnabled: Boolean,
+    developerMode: Boolean,
     onStopRecording: () -> Unit,
+    onMinimize: () -> Unit,
     onCancel: () -> Unit,
     onTranscriptChanged: (String) -> Unit,
     onToggleCommitClassify: (Boolean) -> Unit,
@@ -158,20 +174,31 @@ internal fun VoiceCaptureSheetBody(
 
                 VoiceCaptureStage.TRANSCRIBING -> BusyStageContent(
                     title = "در حال تبدیل گفتار به متن…",
-                    subtitle = if (noiseReductionEnabled) {
-                        "کاهش نویز DSP و پردازش توسط ${voiceProviderDisplayName(configuredProvider)}"
-                    } else {
-                        "پردازش توسط ${voiceProviderDisplayName(configuredProvider)}"
-                    },
+                    subtitle = activeJob?.stageLabel?.ifBlank { null }
+                        ?: if (noiseReductionEnabled) {
+                            "کاهش نویز DSP و پردازش توسط ${voiceProviderDisplayName(configuredProvider)}"
+                        } else {
+                            "پردازش توسط ${voiceProviderDisplayName(configuredProvider)}"
+                        },
+                    progressPercent = activeJob?.progressPercent ?: 20,
+                    elapsedMs = activeJob?.elapsedMs ?: 0L,
+                    isReconnecting = activeJob?.isReconnecting == true,
+                    onMinimize = onMinimize,
                 )
 
                 VoiceCaptureStage.COMMITTING -> BusyStageContent(
-                    title = "در حال ثبت در موتور واقعیت…",
-                    subtitle = "بررسی در Semantic Firewall و به‌روزرسانی گراف ذهن",
+                    title = "در حال ثبت در نقشهٔ ذهن…",
+                    subtitle = activeJob?.stageLabel?.ifBlank { null }
+                        ?: "استخراج حقایق، بررسی در فایروال و به‌روزرسانی گراف",
+                    progressPercent = activeJob?.progressPercent ?: 15,
+                    elapsedMs = activeJob?.elapsedMs ?: 0L,
+                    isReconnecting = activeJob?.isReconnecting == true,
+                    onMinimize = onMinimize,
                 )
 
                 VoiceCaptureStage.PREVIEW -> PreviewCommitStageContent(
                     voice = voice,
+                    developerMode = developerMode,
                     onTranscriptChanged = onTranscriptChanged,
                     onToggleCommitClassify = onToggleCommitClassify,
                     onRunSideBranchPreview = onRunSideBranchPreview,
@@ -394,30 +421,93 @@ private fun RecordingStageContent(
 private fun BusyStageContent(
     title: String,
     subtitle: String,
+    progressPercent: Int,
+    elapsedMs: Long,
+    isReconnecting: Boolean,
+    onMinimize: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val semantic = ZehnTheme.semantic
+    val pct = progressPercent.coerceIn(0, 100)
+    val animatedFraction by animateFloatAsState(
+        targetValue = pct / 100f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessLow,
+        ),
+        label = "busy_progress",
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = ZehnSpacing.xl),
+            .padding(vertical = ZehnSpacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(ZehnSpacing.md),
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(40.dp),
-            strokeWidth = 3.dp,
-            color = colors.primary,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+            )
+            Surface(
+                shape = CircleShape,
+                color = if (isReconnecting) semantic.warningContainer else colors.primaryContainer,
+            ) {
+                Text(
+                    text = "${pct.toPersianDigits()}٪",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isReconnecting) semantic.warningAccent else colors.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = ZehnSpacing.md, vertical = ZehnSpacing.xs),
+                )
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { animatedFraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(CircleShape),
+            color = if (isReconnecting) semantic.warningAccent else colors.primary,
+            trackColor = colors.surfaceContainerHighest,
+            strokeCap = StrokeCap.Round,
         )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.onSurface,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isReconnecting) semantic.warningAccent else colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(ZehnSpacing.sm))
+            Text(
+                text = "${(elapsedMs / 1000L).toInt().toPersianDigits()} ثانیه",
+                style = MaterialTheme.typography.labelMedium,
+                color = semantic.mutedText,
+            )
+        }
+
+        OutlinedButton(
+            onClick = onMinimize,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = ZehnSpacing.minTouchTarget),
+        ) {
+            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(ZehnSpacing.xs))
+            Text("ادامه در پس‌زمینه (نمایش درصد در نوار بالا)")
+        }
     }
 }
 
@@ -425,6 +515,7 @@ private fun BusyStageContent(
 @Composable
 private fun PreviewCommitStageContent(
     voice: VoiceCaptureState,
+    developerMode: Boolean,
     onTranscriptChanged: (String) -> Unit,
     onToggleCommitClassify: (Boolean) -> Unit,
     onRunSideBranchPreview: () -> Unit,
@@ -447,14 +538,14 @@ private fun PreviewCommitStageContent(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "پیش‌نمایش پیش از ثبت",
+                    text = "بازبینی متن پیش از ثبت",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurface,
                 )
                 Text(
-                    text = "هنوز در دیتابیس واقعیت ذخیره نشده است",
+                    text = "در صورت نیاز متن را ویرایش کنید و «تأیید و ثبت» را بزنید",
                     style = MaterialTheme.typography.bodySmall,
-                    color = semantic.warningAccent,
+                    color = colors.onSurfaceVariant,
                 )
             }
             IconButton(
@@ -550,109 +641,110 @@ private fun PreviewCommitStageContent(
             }
         }
 
-        // Optional Isolated Side-Branch Preview BEFORE Commit
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            color = colors.surfaceContainer,
-        ) {
-            Column(
-                modifier = Modifier.padding(ZehnSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
+        // Developer-only Academic Side-Branch (--classify) Preview: hidden in everyday user flow
+        if (developerMode) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = colors.surfaceContainer,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(ZehnSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = semantic.warningAccent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "شاخهٔ فرعی ایزوله (پیش‌نمایش)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.onSurface,
-                        )
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                enabled = voice.transcript.isNotBlank() && !voice.previewClassifyLoading,
-                                onClick = onRunSideBranchPreview,
-                            ),
-                        shape = CircleShape,
-                        color = semantic.warningContainer,
-                    ) {
                         Row(
-                            modifier = Modifier.padding(
-                                horizontal = ZehnSpacing.md,
-                                vertical = ZehnSpacing.xs + 2.dp,
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (voice.previewClassifyLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = semantic.warningAccent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "شاخهٔ فرعی ایزوله (Dev)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onSurface,
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    enabled = voice.transcript.isNotBlank() && !voice.previewClassifyLoading,
+                                    onClick = onRunSideBranchPreview,
+                                ),
+                            shape = CircleShape,
+                            color = semantic.warningContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = ZehnSpacing.md,
+                                    vertical = ZehnSpacing.xs + 2.dp,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(ZehnSpacing.xs),
+                            ) {
+                                if (voice.previewClassifyLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = semantic.warningAccent,
+                                    )
+                                }
+                                Text(
+                                    text = if (voice.previewClassification == null) "اجرای پیش‌نمایش" else "اجرای مجدد",
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = semantic.warningAccent,
                                 )
                             }
-                            Text(
-                                text = if (voice.previewClassification == null) "اجرای پیش‌نمایش" else "اجرای مجدد",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = semantic.warningAccent,
-                            )
                         }
                     }
-                }
 
-                voice.previewClassifyError?.let { err ->
+                    voice.previewClassifyError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semantic.errorAccent,
+                        )
+                    }
+
+                    voice.previewClassification?.let { branch ->
+                        PreviewSideBranchResult(branch = branch, ms = voice.previewClassifyMs)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = err,
+                        text = "اجرای شاخهٔ دسته‌بندی هنگام ثبت",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = "فقط نمایشی و ایزوله (--classify) · در واقعیت ذخیره نمی‌شود",
                         style = MaterialTheme.typography.bodySmall,
-                        color = semantic.errorAccent,
+                        color = semantic.mutedText,
                     )
                 }
-
-                voice.previewClassification?.let { branch ->
-                    PreviewSideBranchResult(branch = branch, ms = voice.previewClassifyMs)
-                }
-            }
-        }
-
-        // Toggle whether to also run --classify when committing
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "اجرای شاخهٔ دسته‌بندی هنگام ثبت",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurface,
-                )
-                Text(
-                    text = "فقط نمایشی و ایزوله (--classify) · در واقعیت ذخیره نمی‌شود",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = semantic.mutedText,
+                Spacer(Modifier.width(ZehnSpacing.md))
+                Switch(
+                    checked = voice.commitWithClassify,
+                    onCheckedChange = onToggleCommitClassify,
                 )
             }
-            Spacer(Modifier.width(ZehnSpacing.md))
-            Switch(
-                checked = voice.commitWithClassify,
-                onCheckedChange = onToggleCommitClassify,
-            )
         }
 
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
@@ -868,7 +960,10 @@ private fun VoiceRecordingDarkPreview() {
                     ),
                     configuredProvider = ClientSettings.VOICE_PROVIDER_AUTO,
                     noiseReductionEnabled = true,
+                    activeJob = null,
+                    developerMode = false,
                     onStopRecording = {},
+                    onMinimize = {},
                     onCancel = {},
                     onTranscriptChanged = {},
                     onToggleCommitClassify = {},
@@ -916,7 +1011,10 @@ private fun VoicePreviewLightPreview() {
                     ),
                     configuredProvider = ClientSettings.VOICE_PROVIDER_AUTO,
                     noiseReductionEnabled = true,
+                    activeJob = null,
+                    developerMode = false,
                     onStopRecording = {},
+                    onMinimize = {},
                     onCancel = {},
                     onTranscriptChanged = {},
                     onToggleCommitClassify = {},

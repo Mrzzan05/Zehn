@@ -36,7 +36,7 @@ data class ClientSettings(
         const val VOICE_LANGUAGE_EN = "en"
 
         const val DEFAULT_WHISPER_MODEL = "small"
-        const val EXPECTED_MIN_API_VERSION = "0.6.0"
+        const val EXPECTED_MIN_API_VERSION = "0.7.0"
     }
 }
 

@@ -22,18 +22,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -74,6 +79,7 @@ fun TimelineAuditScreen(
     onSubTabSelected: (TimelineSubTab) -> Unit,
     onOpenEntityById: (Int) -> Unit,
     onOpenEntityByName: (String, String?) -> Unit,
+    onMergeEntities: (sourceIds: List<Int>, targetId: Int, targetName: String) -> Unit,
     onClearLogs: () -> Unit,
     onFormatLogsForClipboard: () -> String,
 ) {
@@ -137,7 +143,9 @@ fun TimelineAuditScreen(
 
                 TimelineSubTab.FRAGMENTATION -> FragmentationClustersView(
                     clusters = ui.snapshot.fragmentation,
+                    isCurating = ui.isCurating,
                     onOpenEntityById = onOpenEntityById,
+                    onMergeEntities = onMergeEntities,
                 )
 
                 TimelineSubTab.LOGS -> DevToolsTimelineView(
@@ -337,10 +345,13 @@ private fun AuditDropsView(records: List<AuditRecordDto>) {
 @Composable
 private fun FragmentationClustersView(
     clusters: List<FragmentationClusterDto>,
+    isCurating: Boolean,
     onOpenEntityById: (Int) -> Unit,
+    onMergeEntities: (sourceIds: List<Int>, targetId: Int, targetName: String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val semantic = ZehnTheme.semantic
+    var clusterToMerge by remember { mutableStateOf<FragmentationClusterDto?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -360,22 +371,38 @@ private fun FragmentationClustersView(
                         modifier = Modifier.padding(ZehnSpacing.lg),
                         verticalArrangement = Arrangement.spacedBy(ZehnSpacing.sm),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = semantic.warningContainer,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "احتمال مشابهت · ${cluster.entityType}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = semantic.warningAccent,
-                                modifier = Modifier.padding(
-                                    horizontal = ZehnSpacing.md,
-                                    vertical = ZehnSpacing.xs,
-                                ),
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = semantic.warningContainer,
+                            ) {
+                                Text(
+                                    text = "احتمال مشابهت · ${cluster.entityType}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semantic.warningAccent,
+                                    modifier = Modifier.padding(
+                                        horizontal = ZehnSpacing.md,
+                                        vertical = ZehnSpacing.xs,
+                                    ),
+                                )
+                            }
+                            if (cluster.entityIds.size >= 2) {
+                                OutlinedButton(
+                                    enabled = !isCurating,
+                                    onClick = { clusterToMerge = cluster },
+                                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.MergeType, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(" ادغام دستی")
+                                }
+                            }
                         }
                         Text(
-                            text = "کلید نرمال‌شده: ${cluster.normalizedKey}",
+                            text = "کلید نرمال‌شده: ${cluster.normalizedKey} (هیچ ادغامی بدون تأیید شما انجام نمی‌شود)",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -407,6 +434,63 @@ private fun FragmentationClustersView(
                 }
             }
         }
+    }
+
+    clusterToMerge?.let { cluster ->
+        val pairs = cluster.entityIds.zip(cluster.names)
+        var selectedTargetId by remember(cluster) { mutableStateOf(pairs.firstOrNull()?.first) }
+        AlertDialog(
+            onDismissRequest = { clusterToMerge = null },
+            title = { Text("ادغام دستی موجودیت‌های مشابه") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(ZehnSpacing.sm)) {
+                    Text(
+                        text = "موجودیت اصلی (مقصد) را انتخاب کنید. بقیهٔ موارد به آن متصل می‌شوند و این عملیات کاملاً قابل بازگردانی (Undo) است:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    pairs.forEach { (id, name) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable { selectedTargetId = id }
+                                .padding(vertical = ZehnSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = selectedTargetId == id,
+                                onClick = { selectedTargetId = id },
+                            )
+                            Text(
+                                text = "#$id · $name",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurface,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = selectedTargetId != null,
+                    onClick = {
+                        val targetId = selectedTargetId ?: return@Button
+                        val targetName = pairs.firstOrNull { it.first == targetId }?.second ?: "#$targetId"
+                        val sources = cluster.entityIds.filter { it != targetId }
+                        clusterToMerge = null
+                        onMergeEntities(sources, targetId, targetName)
+                    },
+                ) {
+                    Text("تأیید و ادغام")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { clusterToMerge = null }) {
+                    Text("انصراف")
+                }
+            },
+        )
     }
 }
 
@@ -853,12 +937,13 @@ private fun DevToolsTimelineDarkPreview() {
             TimelineAuditScreen(
                 ui = ZehnUiState(
                     timelineSubTab = TimelineSubTab.LOGS,
-                    health = HealthResponse(apiVersion = "0.6.0"),
+                    health = HealthResponse(apiVersion = "0.7.0"),
                     clientLogs = sampleLogs,
                 ),
                 onSubTabSelected = {},
                 onOpenEntityById = {},
                 onOpenEntityByName = { _, _ -> },
+                onMergeEntities = { _, _, _ -> },
                 onClearLogs = {},
                 onFormatLogsForClipboard = { "" },
             )

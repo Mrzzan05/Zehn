@@ -37,6 +37,8 @@ data class HealthResponse(
     @SerialName("core_tag") val coreTag: String = "",
     @SerialName("default_model") val defaultModel: String = "gemma3:4b",
     @SerialName("voice_enabled") val voiceEnabled: Boolean = false,
+    @SerialName("async_jobs_enabled") val asyncJobsEnabled: Boolean = false,
+    @SerialName("curation_enabled") val curationEnabled: Boolean = false,
     @SerialName("default_voice_provider") val defaultVoiceProvider: String = "auto",
     @SerialName("voice_providers") val voiceProviders: List<VoiceProviderCapabilityDto> = emptyList(),
     @SerialName("gemini_env_key_configured") val geminiEnvKeyConfigured: Boolean = false,
@@ -280,6 +282,81 @@ data class IngestRequestDto(
     val classify: Boolean = false,
     @SerialName("stt_ms") val sttMs: Double? = null,
     @SerialName("voice_provider") val voiceProvider: String? = null,
+    @SerialName("self_entity_name") val selfEntityName: String? = null,
+    @SerialName("client_request_id") val clientRequestId: String? = null,
+)
+
+@Serializable
+data class AsyncJobStatusDto(
+    @SerialName("job_id") val jobId: String,
+    @SerialName("client_request_id") val clientRequestId: String? = null,
+    val status: String = "running", // "running" | "completed" | "failed"
+    @SerialName("stage_code") val stageCode: String = "queued",
+    @SerialName("stage_label") val stageLabel: String = "",
+    @SerialName("progress_percent") val progressPercent: Int = 0,
+    @SerialName("elapsed_ms") val elapsedMs: Double = 0.0,
+    val result: IngestResponse? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MergeEntitiesRequestDto(
+    @SerialName("source_entity_id") val sourceEntityId: Int,
+    @SerialName("target_entity_id") val targetEntityId: Int,
+    val reason: String = "",
+)
+
+@Serializable
+data class MergeRecordDto(
+    val id: Int,
+    @SerialName("source_entity_id") val sourceEntityId: Int,
+    @SerialName("source_name") val sourceName: String = "",
+    @SerialName("source_type") val sourceType: String = "",
+    @SerialName("target_entity_id") val targetEntityId: Int,
+    @SerialName("target_name") val targetName: String = "",
+    @SerialName("moved_relationship_ids") val movedRelationshipIds: List<Int> = emptyList(),
+    val reason: String = "",
+    @SerialName("merged_at") val mergedAt: String = "",
+    @SerialName("undone_at") val undoneAt: String? = null,
+)
+
+@Serializable
+data class MergeResponse(
+    val merge: MergeRecordDto,
+    val snapshot: SnapshotResponse = SnapshotResponse(),
+)
+
+@Serializable
+data class RetractAssertionRequestDto(
+    val reason: String = "",
+)
+
+@Serializable
+data class RetractionRecordDto(
+    val id: Int,
+    @SerialName("assertion_id") val assertionId: Int,
+    val reason: String = "",
+    @SerialName("retracted_at") val retractedAt: String = "",
+    @SerialName("restored_at") val restoredAt: String? = null,
+)
+
+@Serializable
+data class RetractResponse(
+    val retraction: RetractionRecordDto,
+    val snapshot: SnapshotResponse = SnapshotResponse(),
+)
+
+@Serializable
+data class PendingOutboxEntry(
+    val clientRequestId: String,
+    val text: String,
+    val createdAtIso: String,
+    val sttMs: Double? = null,
+    val voiceProvider: String? = null,
+    val classify: Boolean = false,
+    val serverJobId: String? = null,
+    val lastError: String? = null,
+    val attempts: Int = 0,
 )
 
 @Serializable
