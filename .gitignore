@@ -48,3 +48,9 @@ android/app/*.iml
 android/captures/
 android/.cxx/
 android/.kotlin/
+android/keystore/
+android/keystore.properties
+*.jks
+*.keystore
+*.apk
+release-artifacts/
